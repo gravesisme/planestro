@@ -14,7 +14,7 @@ import { secretsNamedIn } from './secrets.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { NeedsYouWatch, type Wait } from './needsYou.ts';
 import { auditSlotDue, runEfficiencyAudit } from './efficiencyAudit.ts';
-import { runnerStatusText, stallWords, type RunnerStall } from './runners.ts';
+import { stallWords, type RunnerStall } from './runners.ts';
 import { HeavyLock, ciOnSharedHost, heavyVerdict, heavyRejection, took, type HeavyVerdict } from './heavyRuns.ts';
 import type { ReviewImage, ReviewDiff, UndoTurnPreview } from './Engine.ts';
 import { ReviewUndo } from './reviewUndo.ts';
@@ -433,6 +433,7 @@ export class LiveEngine implements Engine {
       requestPlanChanges: (id, m) => this.orchestratorRequestsPlanChanges(id, m),
       amendPlan: (id, m) => this.orchestratorAmendsPlan(id, m),
       planDelegated: (id) => this.planDelegated(this.store.requireItem(id).file.frontmatter),
+      suggestMcpBudget: (id, calls) => this.suggestMcpBudget(id, calls),
       handPlanToUser: (id, reason) => this.handPlanToUser(id, `the orchestrator left it to you: ${reason}`),
       planReviewEnded: (id) => this.handPlanToUser(id, 'the orchestrator reviewed it without deciding'),
       permissionsDelegated: () => this.permissionsDelegated(),
@@ -662,6 +663,21 @@ export class LiveEngine implements Engine {
     // A paid-tool model's plan carries a budget a person approves (#157): never delegated.
     if (findModel(this.store.config, fm.implementer)?.user_approves_plans) return false;
     return Boolean(fm.auto_approve_plan) && fm.kind !== 'epic' && this.store.config.orchestrator.may_approve_plans && this.orchestrator.enabled;
+  }
+
+  /**
+   * The orchestrator's approve_plan on a plan that is the user's named a number of paid calls (#600, HH-985: the number
+   * reached the designer only as prose, beside an empty field). Kept as `op_data.mcp_budget_suggested` for the approval form
+   * to offer while the item is PLAN_READY (the store drops it past that, a new plan here). It sets and approves nothing:
+   * `mcp_budget` is still the user's alone (#157).
+   */
+  private suggestMcpBudget(id: string, calls: number): string | undefined {
+    const fm = this.store.requireItem(id).file.frontmatter;
+    const impl = findModel(this.store.config, fm.implementer);
+    if (fm.status !== 'PLAN_READY' || fm.kind === 'epic' || !impl?.mcp.length || !Number.isInteger(calls) || calls < 0) return undefined;
+    const said = `${calls} call${calls === 1 ? '' : 's'} to ${impl.mcp.join(', ')}`;
+    if (fm.op_data?.mcp_budget_suggested !== calls) this.store.mutateItem(id, [{ set: { op_data: { ...(fm.op_data ?? {}), mcp_budget_suggested: calls } } }, { activity: { actor: 'orchestrator', text: `suggests an MCP budget of ${said}: offered in the approval form, yours to set` } }], 'orchestrator', { commit: `${id}: MCP budget suggested` });
+    return `Your ${said} ${calls === 1 ? 'is' : 'are'} recorded as a suggestion for their approval form; nothing was approved and no budget was set.`;
   }
 
   /**
@@ -1441,7 +1457,7 @@ export class LiveEngine implements Engine {
     if (!this.store.config.code_repo.github) return 'not available: code_repo.github is not configured, so there are no GitHub runners to read';
     try {
       const r = await this.readRunners();
-      return r ? runnerStatusText(r.report, this.github, r.at) : 'not available: this planestro cannot read runners';
+      return r ? this.ciWatch.runnersSaid(r) : 'not available: this planestro cannot read runners';
     } catch (e) { return `not available: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`; }
   }
   /** The same, with the heavy local runs planestro holds beside the runners (#597): a queued run_heavy is told from a hung one here; `me`'s are marked. */
@@ -1575,8 +1591,9 @@ export class LiveEngine implements Engine {
       if (cur.status === 'PLAN_IN_PROGRESS') ops.push({ transition: { to: 'PLAN_READY', actor: 'engine' } });
       // A new plan is a new decision: whoever had it last time, it starts with the orchestrator again if delegated,
       // and whether it reads as an epic is judged again from this plan alone.
-      const { plan_handed_back: _spent, plan_retry_turns: _retried, looks_like_epic: _earlier, ...opData } = cur.op_data ?? {};
-      if (cur.op_data?.plan_handed_back || cur.op_data?.plan_retry_turns || cur.op_data?.looks_like_epic || epic) ops.push({ set: { op_data: { ...opData, ...(epic ? { looks_like_epic: epic } : {}) } } });
+      // So is a budget the orchestrator suggested for the plan this one replaces (#600).
+      const { plan_handed_back: _spent, plan_retry_turns: _retried, looks_like_epic: _earlier, mcp_budget_suggested: _replaced, ...opData } = cur.op_data ?? {};
+      if (cur.op_data?.plan_handed_back || cur.op_data?.plan_retry_turns || cur.op_data?.looks_like_epic || cur.op_data?.mcp_budget_suggested !== undefined || epic) ops.push({ set: { op_data: { ...opData, ...(epic ? { looks_like_epic: epic } : {}) } } });
       if (delegated) ops.push({ set: { awaiting: 'orchestrator' } });
       if (epic) ops.push({ activity: { actor: 'app', text: `this reads as an epic, not one item: ${epic.reason}. Approval is refused; convert it to an epic` } });
       const stated = epic ? null : holdShapeOf(plan);

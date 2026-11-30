@@ -222,7 +222,8 @@ live in `planestro.local.yml` under `mcp_servers`, machine-local and gitignored 
 servers adds, tests and imports them from Claude Code or Codex; their keys are never shown back). Every call to
 those tools passes through planestro and counts against `mcp_calls_per_item`, the one spend cap
 planestro can meter itself; past it the calls are refused and the worker is told to finish or say
-what it still needs. For paid generation, `user_approves_plans` on the model makes the budget a
+what it still needs. A call the server answers with an error (a folder it cannot write to, a bad
+argument) is not counted, and the worker is told to fix the cause before it calls again. For paid generation, `user_approves_plans` on the model makes the budget a
 person's call: its plans state an `MCP budget:` line, only you approve them, and the number you
 enter at approval (the item's `mcp_budget`) is the cap; with none, no call is made. With `hold_for_review` the result is an **audition**: the review panel plays
 each sound (or offers each model file), you tick the candidates you want, and *Send picks & changes*

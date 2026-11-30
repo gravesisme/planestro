@@ -301,6 +301,12 @@ export interface ClaudeTurnExtras {
   onConnectionDrop?(drop: ConnectionDrop): void;
   /** Each Bash command that ran (not refused, not interrupted), with whether it exited 0 and how long it took (#347). Claude runner only. */
   onCommandRan?(run: { command: string; ok: boolean; ms: number }): void;
+  /**
+   * How each call to one of `mcpServers` that was let through ended (#598), as soon as the port has its result: `ok`, an error
+   * the server answered with, or `lost` (no answer: a timeout, a dropped connection, an interrupt). What it returns is said
+   * to the worker beside the result.
+   */
+  onMcpResult?(result: { tool: string; ok: boolean; error?: string; lost?: boolean }): string | undefined;
 }
 /** A report the session made whose call was lost on the way to planestro (sdk-notes gotcha 11), with the arguments it was made with. */
 export interface UndeliveredReport { tool: 'submit_plan' | 'submit_breakdown' | 'report_done' | 'report_blocked'; args: Record<string, unknown>; error: string }

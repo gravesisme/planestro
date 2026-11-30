@@ -18,7 +18,7 @@ import { LiveEngine } from './engine/LiveEngine.ts';
 import { makePorts } from './engine/makePorts.ts';
 import { VALIDATED_CLAUDE_VERSION, VALIDATED_CODEX_VERSION } from './compat.ts';
 import { TOOL_VERSION } from './config.ts';
-import { allowedHosts, bindHost, isLoopbackBind, linkRefusal, requestGuard } from './guard.ts';
+import { allowedHosts, bindHost, isLoopbackBind, linkRefusal, liveHosts, requestGuard } from './guard.ts';
 import { PortInUseError } from './exitCodes.ts';
 import { Pairing, pairingGuard, pairingRoutes } from './pairing.ts';
 import type { HandedPort } from './portHandoff.ts';
@@ -88,8 +88,10 @@ export async function startServer(o: ServeOptions) {
   const engine = (o.engineFactory ?? defaultFactory)(store, emit);
   observer = engine;
   const app = new Hono();
-  // Before every route, the WebSocket upgrade included: see guard.ts.
-  app.use('*', requestGuard(allowedHosts(host, store.local.allowed_hosts), (l, m) => log(l, m), { lanOnly: store.local.lan_access || !isLoopbackBind(host), declared: store.local.allowed_hosts }));
+  // Before every route, the WebSocket upgrade included: see guard.ts. The machine's addresses and allowed_hosts are read as
+  // they stand, never frozen at startup (#599): a Mac that wakes on another network answers its new address with no restart.
+  const allowedNow = () => store.local.allowed_hosts;
+  app.use('*', requestGuard(liveHosts(host, allowedNow), (l, m) => log(l, m), { lanOnly: store.local.lan_access || !isLoopbackBind(host), declared: allowedNow }));
   // Then a paired device's token from anywhere but this machine (#403): this machine needs none, as before.
   const pairing = new Pairing(store);
   app.use('*', pairingGuard(pairing, (l, m) => log(l, m)));

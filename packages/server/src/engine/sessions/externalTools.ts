@@ -77,10 +77,16 @@ export async function externalTools(o: TurnOptions, onPark: () => void = () => {
               const decision = await o.onPermission({ tool: fullName, input: args });
               if (decision.action === 'park') onPark();
               if (decision.action !== 'allow') return decision.action === 'deny' ? decision.message : 'Recorded by planestro — end this turn';
-              const result = await client.callTool({ name: tool.name, arguments: args });
+              // How the call ended goes back to the engine's count (#598): an error the server answered with is handed back to
+              // the cap; a call that threw got no answer (a timeout, a dead connection), so it may have been charged and counts.
+              const settle = (r: { ok: boolean; error?: string; lost?: boolean }) => { try { return o.onMcpResult?.({ tool: fullName, ...r }); } catch { return undefined; } };
+              let result: Awaited<ReturnType<typeof client.callTool>>;
+              try { result = await client.callTool({ name: tool.name, arguments: args }); }
+              catch (e) { const said = settle({ ok: false, lost: true, error: (e as Error).message }); throw said ? new Error(`${(e as Error).message}\n\n${said}`, { cause: e }) : e; }
               const text = await toolText(result, name);
               // A failed call is the tool's failure, not a success carrying an error message (#366).
-              if (result.isError) throw new Error(`${name} reported an error: ${text}`);
+              if (result.isError) { const said = settle({ ok: false, error: text }); throw new Error(`${name} reported an error: ${text}${said ? `\n\n${said}` : ''}`); }
+              settle({ ok: true });
               return text;
             } });
         }

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 import YAML from 'yaml';
 import { z } from 'zod';
-import { modelCapabilities, clampTitle, NOTE_TITLE_MAX, runnerTurnSettings, type ModelDef, type Runner, getSection, planToolsMissing, mcpServersNamed, epicFlagOf, holdShapeOf, heldReasonOf, previewOf, type HoldFlag, partsSummary, serializeItemFile, serializeQuestionFile, parseThread, isoLocal, renormalize, laneOf, findModel, resolveTurnModel, fallbackChain, unavailableEntry, markUnavailable, unavailableUntil, type ServerEvent, parseActivity, usageTurnData, USAGE_TURN, resolveAccount, guardKey, unavailableKey, unavailableView, sameSessionStore, DEFAULT_ACCOUNT, fenceExternal, outsideTitle } from '@planestro/shared';
+import { modelCapabilities, clampTitle, NOTE_TITLE_MAX, runnerTurnSettings, type ModelDef, type Runner, getSection, planToolsMissing, mcpBudgetOf, mcpServersNamed, epicFlagOf, holdShapeOf, heldReasonOf, previewOf, type HoldFlag, partsSummary, serializeItemFile, serializeQuestionFile, parseThread, isoLocal, renormalize, laneOf, findModel, resolveTurnModel, fallbackChain, unavailableEntry, markUnavailable, unavailableUntil, type ServerEvent, parseActivity, usageTurnData, USAGE_TURN, resolveAccount, guardKey, unavailableKey, unavailableView, sameSessionStore, DEFAULT_ACCOUNT, fenceExternal, outsideTitle } from '@planestro/shared';
 import { parkHint, permissionGrantRefusal } from './parks.ts';
 import { precedents, rulingsFromJournal, worktreeFinder, worstOf } from './allowSuggest.ts';
 import { hostNote, keptPathsNote, longRunNote } from './hostNote.ts';
@@ -122,6 +122,8 @@ export interface OrchestratorHooks {
   amendPlan(id: string, amendments: string): Promise<string>;
   /** Whether this item's plan is the orchestrator's to approve (the item opted in and the project allows it). */
   planDelegated(id: string): boolean;
+  /** Offer the user a number of paid MCP calls in the approval form of a plan that is theirs (#600). Sets no budget. Returns what to tell the orchestrator, or nothing when there is no such form. */
+  suggestMcpBudget(id: string, calls: number): string | undefined;
   /** Give a delegated plan's approval back to the user, with the reason. */
   handPlanToUser(id: string, reason: string): void;
   /** A wake that carried this item's plan review is over, however it ended. */
@@ -655,8 +657,22 @@ export class Orchestrator {
     return `${head}\nIf you approve it, planestro holds its pull request out of the merge queue (${stated.reason}) until the user releases the hold; pass \`hold\` to approve_plan only to word the reason better. If that sentence is not about this item's own pull request, do not approve it: hand_plan_to_user, and say so.`;
   }
 
+  /**
+   * A plan the user approves for an implementer with paid MCP servers (#600, HH-985): the approval form offers the number on
+   * the plan's `MCP budget:` line. When planestro reads none there, the orchestrator's review is the only place the number
+   * is, and prose does not fill a field: it names it through approve_plan's refusal.
+   */
+  private budgetLine(id: string): string {
+    const item = this.store.requireItem(id); const fm = item.file.frontmatter;
+    const impl = findModel(this.store.config, fm.implementer);
+    if (!impl?.mcp.length || fm.kind === 'epic') return '';
+    const stated = mcpBudgetOf(getSection(item.file, 'Plan'));
+    if (stated !== undefined) return ` MCP budget: the plan's \`MCP budget:\` line reads ${stated}, and the user's approval form offers that number; they set it.`;
+    return ` MCP budget: planestro reads no number on a \`MCP budget:\` line in this plan, so the user's approval form has none to offer. If the plan says in other words how many ${impl.mcp.join(' / ')} calls the work needs, call approve_plan with that number as mcp_budget: it is refused as before (the approval is theirs) and the number is offered in their form. If it states none, say so with annotate_item.`;
+  }
+
   private planPolicy(id: string, used: number, prior: string[] = []): string {
-    if (!this.hooks.planDelegated(id)) return 'Plan approval: the user\'s. Review it and record what is risky, missing or out of scope with annotate_item; approve_plan is not permitted for this item. If you would approve it WITH a stipulation, do not write the stipulation in a note (the user misses it and the planner never sees it): amend_plan sends it to the planner, who folds it in, and the user then approves a complete plan.';
+    if (!this.hooks.planDelegated(id)) return `Plan approval: the user's. Review it and record what is risky, missing or out of scope with annotate_item; approve_plan is not permitted for this item. If you would approve it WITH a stipulation, do not write the stipulation in a note (the user misses it and the planner never sees it): amend_plan sends it to the planner, who folds it in, and the user then approves a complete plan.${this.budgetLine(id)}`;
     const max = this.store.config.orchestrator.max_plan_revisions;
     const left = Math.max(0, max - used);
     return [
@@ -844,8 +860,13 @@ export class Orchestrator {
       } },
       { name: 'return_to_backlog', description: 'Send an item that was submitted too early back to Not yet submitted: the undo of a submit, for when the user (or whoever submitted it) says it is not ready ("back to the backlog", "submitted too early"). It takes a queued item and work that has started with no pull request yet (planning, a plan waiting for approval, in progress with nothing pushed). Its live turn is stopped, and what was queued for the session, its question or card, a block and a hold are dropped; the plan is kept in Notes for its next planner, and its worktree, branch and conversation are left as they are for the next submit. Nothing is deleted and nothing is started: submitting it again stays the user\'s. An epic goes back only while its breakdown is being planned. Refused in words once a pull request exists or its branch is pushed: dropping that work is a discard, which is the user\'s (offer it on a card). A hold does not do this: it only keeps a pull request from merging.', schema: { ...idArg, reason: z.string().describe('Why, in a sentence: it goes in the Activity log') }, handler: async (a) => { const said = await this.hooks.returnToBacklog(String(a.id), String(a.reason)); this.hooks.poke(); return said; } },
       { name: 'mark_blocked', description: 'Block an item for the user with a reason. Refused while a step runs (a CI wait, a turn): a block then could not be cleared.', schema: { ...idArg, reason: z.string() }, handler: async (a) => { const busy = this.hooks.busyWith(String(a.id)); if (busy) return `refused: ${busy}. To reach its session, use message_session: it is delivered when this step ends.`; const { decision: stale, ...rest } = store.requireItem(String(a.id)).file.frontmatter.awaiting_data ?? {}; store.mutateItem(String(a.id), [{ set: { blocked: true, blocked_reason: 'orchestrator', awaiting: 'user' } }, { unset: ['triage'] }, ...(stale ? [(Object.keys(rest).length ? { set: { awaiting_data: rest } } : { unset: ['awaiting_data'] }) as ItemOp] : []), { activity: { actor: 'orchestrator', text: `blocked for the user: ${a.reason}${stale ? ' (the decision card it had is withdrawn: this block replaces it)' : ''}` } }], 'orchestrator', { commit: `${a.id}: blocked (orchestrator)` }); return 'blocked'; } },
-      { name: 'approve_plan', description: 'Approve a PLAN_READY item (only allowed when the item opted into auto-approval and config permits). Refused for a plan that reads as an epic breakdown (the packet says THIS IS AN EPIC): convert it with convert_item instead. With `hold`, its pull request stays out of the merge queue until the user releases it; a plan that states a merge hold (the packet says so) is held whether or not you pass it. Before the implement turn starts, planestro brings its branch up to date with its base (as sync_with_base; nothing happens if it is already on the base tip, and a conflict goes to the session first); sync_first: false skips that.', schema: { ...idArg, notes: z.string().optional(), hold: z.string().optional().describe('What the pull request waits for before it may merge ("until HH-12 has merged"). Only when it must wait.'), sync_first: z.boolean().optional().describe('Sync the branch with its base before implementation starts (default true)') }, handler: async (a) => {
-        if (!this.hooks.planDelegated(String(a.id))) return 'not permitted: the user approves this plan (add review notes with annotate_item instead)';
+      { name: 'approve_plan', description: 'Approve a PLAN_READY item (only allowed when the item opted into auto-approval and config permits). Refused for a plan that reads as an epic breakdown (the packet says THIS IS AN EPIC): convert it with convert_item instead. With `hold`, its pull request stays out of the merge queue until the user releases it; a plan that states a merge hold (the packet says so) is held whether or not you pass it. Before the implement turn starts, planestro brings its branch up to date with its base (as sync_with_base; nothing happens if it is already on the base tip, and a conflict goes to the session first); sync_first: false skips that. `mcp_budget` never sets a budget (the user does): on a plan that is the user\'s to approve, the call is refused and that number is offered to them in the approval form.', schema: { ...idArg, notes: z.string().optional(), mcp_budget: z.number().int().nonnegative().optional().describe('How many paid MCP calls you would approve for this plan. A suggestion for the user\'s approval form only.'), hold: z.string().optional().describe('What the pull request waits for before it may merge ("until HH-12 has merged"). Only when it must wait.'), sync_first: z.boolean().optional().describe('Sync the branch with its base before implementation starts (default true)') }, handler: async (a) => {
+        if (!this.hooks.planDelegated(String(a.id))) {
+          // The number it would have approved reaches the form, not only its prose (#600, HH-985). Persisted by the engine; nothing is approved or set.
+          const calls = typeof a.mcp_budget === 'number' && Number.isInteger(a.mcp_budget) && a.mcp_budget >= 0 ? a.mcp_budget : undefined;
+          const offered = calls !== undefined ? this.hooks.suggestMcpBudget(String(a.id), calls) : undefined;
+          return `not permitted: the user approves this plan (add review notes with annotate_item instead)${offered ? `. ${offered}` : ''}`;
+        }
         try { await this.hooks.approvePlan(String(a.id), a.notes ? String(a.notes) : undefined, a.hold ? String(a.hold) : undefined, a.sync_first !== false); } catch (e) { return `refused: ${(e as Error).message}`; }
         const held = heldReasonOf(store.requireItem(String(a.id)).file.frontmatter);
         return held ? `approved; its pull request will be held out of the merge queue: ${held}` : 'approved';

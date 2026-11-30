@@ -358,7 +358,16 @@ a live worker) would have matched it.
    environment cannot cut it. Codex app-server dynamic tool calls (codex-cli
    0.154) showed no timeout of their own in the binary's strings, and one
    answered after 40 minutes in the field (HH-975, 2026-11-27, #597).
-21. **A Codex app-server thread sends a second `item/tool/call` while one is
+21. **An MCP result marked `isError` is a failed tool call (#598).** Read from
+   the CLI binary shipped with SDK 0.3.312, not exercised live: such a result
+   is thrown as `McpToolCallError` ("MCP tool returned error") with the
+   result's text as its message, so it reaches `PostToolUseFailure` (`error`),
+   never `PostToolUse`; a timeout or a closed connection arrives the same way
+   with the protocol's own message (`MCP error -32001: Request timed out`).
+   `mcpResultHook` tells the two apart by that text (`mcpLost`) and answers
+   with `additionalContext`, which `PostToolUseFailureHookSpecificOutput`
+   carries.
+22. **A Codex app-server thread sends a second `item/tool/call` while one is
    unanswered (#597).** Seen in the field, not in a probe: HH-975's
    `runners_busy`, `append_activity` and `report_blocked` requests arrived
    while its `run_heavy` was pending, and planestro's port, which answered
