@@ -115,7 +115,9 @@ planned at once, an item is queued. It is committed as `HH-198: convert to epic`
   (what it attached since the one before), compare pairs (`*_before`, `*_after`, `*_compare`)
   side by side, and anything it flagged (`flags` on `report_done` / `add_note`: a path, an
   optional frame, a reason) under **Needs a look**, boxed. Flags are advisory: they never
-  hold approval or the merge.
+  hold approval or the merge. With the [evaluator](configuration.md#evaluator-advisory) on, a
+  second, read-only session also checks the diff against the item and its plan while CI runs;
+  its findings are flags too, listed apart under **Evaluator**, and as advisory.
 - **`skip_merge`** — takes an item out of the merge queue, with the reason on the item
   (`hold_reason`, shown as **Held: …** on its page and card). Four things set it: you, at plan
   approval; the orchestrator (`skip_merge`, or approving a plan that states a hold); the worker,

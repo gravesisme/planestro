@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { ReviewFlag } from '@planestro/shared';
+import { WorkerReviewFlag } from '@planestro/shared';
 import type { TurnOptions, TurnResult, CustomToolDef } from '../ports.ts';
 import { PARKED_REFUSAL, AUDITION_PARKED } from '../parks.ts';
 const text = (s: string) => s;
-const FLAGS = z.array(ReviewFlag).describe('Advisory pointers for the reviewer (#372): an image path (worktree-relative: a file your branch changed, or one you attach), an optional `cell` (a frame inside a contact sheet), the `reason`, and `severity` info | warn | problem. The item page shows flagged pictures first, boxed, with the reason. Flags never block approval or the merge.');
+const FLAGS = z.array(WorkerReviewFlag).describe('Advisory pointers for the reviewer (#372): an image path (worktree-relative: a file your branch changed, or one you attach), an optional `cell` (a frame inside a contact sheet), the `reason`, and `severity` info | warn | problem. The item page shows flagged pictures first, boxed, with the reason. Flags never block approval or the merge.');
 const PARTS = z.array(z.object({ name: z.string(), state: z.enum(['accepted', 'pending', 'rejected']), reason: z.string().optional() }));
 function tool<S extends z.ZodRawShape>(name: string, description: string, schema: S, handler: (args: z.infer<z.ZodObject<S>>) => Promise<string>): CustomToolDef {
   return { name, description, schema, handler: async (args) => handler(z.strictObject(schema).parse(args) as z.infer<z.ZodObject<S>>) };

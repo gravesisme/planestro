@@ -8,7 +8,7 @@ export const SERIES_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d551
 export const OTHER_COLOR = '#7a828c';
 export const OTHER = 'Other';
 /** A role and a provider keep their colour whatever else is on the chart. */
-const FIXED: Partial<Record<UsageGroup, string[]>> = { role: ['worker', 'planner', 'orchestrator'], provider: ['claude', 'codex'] };
+const FIXED: Partial<Record<UsageGroup, string[]>> = { role: ['worker', 'planner', 'orchestrator', 'evaluator'], provider: ['claude', 'codex'] };
 
 export interface Series { key: string; label: string; color: string; total: number }
 
@@ -67,7 +67,7 @@ export function formatValue(n: number, m: UsageMeasure): string {
   return String(Math.round(n));
 }
 
-const ROLE_LABELS: Record<string, string> = { worker: 'Worker', planner: 'Planner', orchestrator: 'Orchestrator' };
+const ROLE_LABELS: Record<string, string> = { worker: 'Worker', planner: 'Planner', orchestrator: 'Orchestrator', evaluator: 'Evaluator' };
 export function labelOf(group: UsageGroup, key: string): string {
   if (group === 'role') return ROLE_LABELS[key] ?? key;
   if (group === 'provider') return key === 'claude' ? 'Claude' : key === 'codex' ? 'Codex' : key;

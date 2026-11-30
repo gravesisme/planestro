@@ -6,7 +6,7 @@ import { formatValue } from '../usageChart.ts';
 
 // ---- efficiency per item (#346): what an item cost, by stage, read from the journal's per-turn records ----
 
-export const STAGE_LABELS: Record<UsageStage, string> = { planning: 'Planning', implementation: 'Implementation', fix: 'Fixes (CI, review)', conflict: 'Conflicts', orchestrator: 'Orchestrator' };
+export const STAGE_LABELS: Record<UsageStage, string> = { planning: 'Planning', implementation: 'Implementation', fix: 'Fixes (CI, review)', conflict: 'Conflicts', evaluation: 'Evaluator', orchestrator: 'Orchestrator' };
 const money = (n: number) => formatValue(n, 'usd');
 const toks = (n: number) => formatValue(n, 'tokens');
 const pct = (r: number) => `${Math.round(r * 100)}%`;

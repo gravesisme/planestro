@@ -30,7 +30,7 @@ const EDITABLE_FIELDS = z.object({
   auto_approve_plan: z.boolean().optional(), allow_model_fallback: z.boolean().nullable().optional(), depends_on: z.array(z.string()).optional(), parent: z.string().nullable().optional(),
   merge_policy: z.enum(['app', 'watch']).nullable().optional(), base_branch_override: z.string().nullable().optional(),
   branch: z.string().nullable().optional(), pr: z.number().int().positive().nullable().optional(),
-  skip_merge: z.boolean().nullable().optional(),
+  skip_merge: z.boolean().nullable().optional(), evaluate: z.boolean().nullable().optional(),
   budget_usd: z.number().positive().nullable().optional(), budget_turns: z.number().int().positive().nullable().optional(), budget_tokens: z.number().int().positive().nullable().optional(), mcp_budget: z.number().int().nonnegative().nullable().optional(),
   loop: z.object({ max_iterations: z.number().int().positive(), goal: z.string().optional() }).nullable().optional(),
   source: z.object({ github_issue: z.number().int().positive(), closes: z.boolean().optional() }).nullable().optional(),

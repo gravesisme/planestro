@@ -266,8 +266,9 @@ function Control({ def, value, state }: { def: SettingDef; value: unknown; state
       const known = findModel(cfg, value as string);
       const models = cfg.models.filter((m) => !m.external && (!def.planners || canPlan(m)));
       return (
-        <div className="ctl"><select aria-label={def.label} value={known?.id ?? (value as string)} onChange={(e) => void save(def, e.target.value)}>
-          {!known && <option value={value as string}>{String(value)}</option>}
+        <div className="ctl"><select aria-label={def.label} value={known?.id ?? (value as string | undefined) ?? ''} onChange={(e) => void save(def, e.target.value || null)}>
+          {def.unset && <option value="">{def.unset}</option>}
+          {!known && value !== undefined && <option value={value as string}>{String(value)}</option>}
           {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
         </select></div>
       );

@@ -342,16 +342,18 @@ export class Orchestrator {
    * Claude model string) or is a raw model string; with `allow_model_fallback`, a row that is out of
    * usage on this machine yields to its fallback chain, as a worker's turn does.
    */
-  modelForWake(now = new Date(Date.now())): { runner: Runner; model: string; label: string; def?: ModelDef; account?: string; accountMissing?: string; accountHome?: string; fellBackFrom?: string; sdkFallback?: string; exhaustedUntil?: string } {
+  /** `row`: another model row to pick the same way (the advisory evaluator's own, #569); unset, the orchestrator's. */
+  modelForWake(now = new Date(Date.now()), row?: string): { runner: Runner; model: string; label: string; def?: ModelDef; account?: string; accountMissing?: string; accountHome?: string; fellBackFrom?: string; sdkFallback?: string; exhaustedUntil?: string } {
     const cfg = this.store.config.orchestrator;
-    const def = findModel(this.store.config, cfg.model);
-    if (!def) return { runner: 'claude', model: cfg.model, label: cfg.model };
+    const wanted = row ?? cfg.model;
+    const def = findModel(this.store.config, wanted);
+    if (!def) return { runner: 'claude', model: wanted, label: wanted };
     // Its model row's account (#242): a name this machine lacks holds the wakes rather than bill the default login.
     const acct = resolveAccount(this.store.local, def.runner ?? 'claude', { model: def.account });
     const account = 'account' in acct ? acct.account : undefined;
     const pick = resolveTurnModel(this.store.config, def, { allow: cfg.allow_model_fallback, unavailable: unavailableView(this.store.local.model_unavailable, account?.name), now });
     return {
-      runner: pick.def.runner ?? 'claude', model: pick.model ?? cfg.model, label: pick.def.label, def: pick.def,
+      runner: pick.def.runner ?? 'claude', model: pick.model ?? wanted, label: pick.def.label, def: pick.def,
       ...(account && account.name !== DEFAULT_ACCOUNT ? { account: account.name, ...(account.home ? { accountHome: account.home } : {}) } : {}),
       ...('missing' in acct ? { accountMissing: acct.why } : {}),
       ...(pick.fellBackFrom ? { fellBackFrom: pick.fellBackFrom.label } : {}),

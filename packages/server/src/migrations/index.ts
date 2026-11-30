@@ -10,6 +10,7 @@ export interface Migration { version: number; describe: string; up(dataDir: stri
 
 /** Ordered by version; each `up` takes the dir from version-1 to version. */
 export const MIGRATIONS: Migration[] = [
+  { version: 10, describe: 'a review flag says who raised it and may name no file (the advisory evaluator, #569); an item carries evaluate and evaluation', up() { /* Additive keys; nothing to rewrite. Older readers must not open an item whose flag has no path: they require one. */ } },
   { version: 9, describe: 'each category has a tag color (category_colors), suggested for the categories that have none', up(dataDir, log) {
     const path = join(dataDir, CONFIG_FILE);
     const doc = YAML.parseDocument(readFileSync(path, 'utf8'));

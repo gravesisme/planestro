@@ -31,6 +31,7 @@ import { WaitShortcut, promptReleaseHold } from '../components/WaitShortcut.tsx'
 import { SectionNav } from '../components/SectionNav.tsx';
 import { EfficiencyPanel } from '../components/EfficiencyPanel.tsx';
 import { ImageZoom, ReviewGallery, isImageAttachment } from '../components/ReviewImages.tsx';
+import { EvaluatorFindings } from '../components/EvaluatorFindings.tsx';
 import { CiBreakdownDetail } from '../components/CiBreakdown.tsx';
 
 function useAutosave(id: string, section: 'Description' | 'Notes' | 'Plan', initial: string) {
@@ -171,6 +172,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
           {fm.kind !== 'epic' && <label>parent epic <select value={fm.parent ?? ''} onChange={(e) => field({ parent: e.target.value || null })}><option value="">none</option>{epics.map((e) => <option key={e.id} value={e.id}>{e.id} {e.frontmatter.title}</option>)}</select></label>}
           {fm.kind !== 'epic' && !d.external && <label title={orch.may_approve_plans ? `The orchestrator reviews the plan and approves it, sends it back with fixes (up to ${orch.max_plan_revisions} round${orch.max_plan_revisions === 1 ? '' : 's'}), or leaves it to you` : 'Turn on "the orchestrator may approve plans" in Settings first'}><input type="checkbox" checked={!!fm.auto_approve_plan} disabled={!orch.may_approve_plans} onChange={(e) => field({ auto_approve_plan: e.target.checked })} /> let the orchestrator approve the plan{orch.may_approve_plans ? ` (up to ${orch.max_plan_revisions} fix round${orch.max_plan_revisions === 1 ? '' : 's'}, then you)` : ' — off in Settings'}</label>}
           {!d.external && <label title="While the planner's or implementer's model is out of usage, turns run on its fallback (models: fallback in planestro.yml) instead of blocking as usage_exhausted"><input type="checkbox" checked={!!fm.allow_model_fallback} onChange={(e) => field({ allow_model_fallback: e.target.checked })} /> allow fallback model{fallbackHint(state.config, [fm.planner, fm.kind !== 'epic' ? fm.implementer : undefined])}{fm.kind === 'epic' ? ' — children created from its breakdown inherit this' : ''}</label>}
+          {fm.kind !== 'epic' && !d.external && <label title={`While this item's pull request waits for CI, a read-only session reads its diff against the item and its plan and flags what it leaves undone. Advisory: it never holds the merge. The project's setting is ${state.config.evaluator?.enabled ? 'on' : 'off'} (Settings → Orchestrator).`}>evaluator <select value={fm.evaluate === undefined ? '' : fm.evaluate ? 'on' : 'off'} onChange={(e) => field({ evaluate: e.target.value === '' ? null : e.target.value === 'on' })}><option value="">project ({state.config.evaluator?.enabled ? 'on' : 'off'})</option><option value="on">on for this item</option><option value="off">off for this item</option></select></label>}
           {d.external && <label>merge policy <select value={fm.merge_policy ?? 'watch'} onChange={(e) => field({ merge_policy: e.target.value })}><option value="watch">watch (someone else merges)</option><option value="app">app (planestro merges)</option></select></label>}
           <span className="deps">depends on
             {fm.depends_on.length === 0 && <span className="muted"> nothing</span>}
@@ -230,6 +232,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
         {fm.parts?.length ? <div id="parts" data-nav="Parts"><PartsStrip parts={fm.parts} /></div> : null}
         {fm.loop && <div className="section" id="loop" data-nav="Loop"><h2>Loop · {fm.loop_state ? `${fm.loop_state.passing}/${fm.loop_state.total} passing` : 'not started'}</h2><div className="small">{fm.loop_state ? loopLine(fm.loop_state, fm.loop.max_iterations) : `no iteration reported yet; ${fm.loop.max_iterations} allowed`}{loopGreen(fm.loop_state) && <> · <b>green</b></>}</div>{fm.loop.goal && <div className="muted small">goal: {fm.loop.goal}</div>}</div>}
         <AwaitingPanels item={item} />
+        <EvaluatorFindings item={item} />
         <ReviewGallery item={item} />
         <ReviewPanel item={item} />
         {drop && (

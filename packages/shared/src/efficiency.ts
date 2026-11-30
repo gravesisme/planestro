@@ -67,9 +67,11 @@ export function itemEfficiencies(entries: JournalEntry[]): ItemEfficiency[] {
         addShare(a.e.stages[stage] ??= zero(), u, share);
         addShare(a.all, u, share);
         if (stage === 'orchestrator') a.e.wakes += 1; else a.e.turns += 1;
-        if (stage !== 'orchestrator' && u.context) a.e.peak_context = Math.max(a.e.peak_context ?? 0, u.context);
+        // The item's own sessions only: a wake's window, or the evaluator's (#569), says nothing of what its worker carries.
+        const own = stage !== 'orchestrator' && stage !== 'evaluation';
+        if (own && u.context) a.e.peak_context = Math.max(a.e.peak_context ?? 0, u.context);
         // A new conversation's first window is its startup weight; a resume's is a reload, not counted here.
-        if (stage !== 'orchestrator' && u.resumed === false && u.start_context) a.starts.push(u.start_context);
+        if (own && u.resumed === false && u.start_context) a.starts.push(u.start_context);
       }
     } else if (e.item && e.type === 'session.replaced') acc(e.item, e.ts).e.fresh_sessions += 1;
     else if (e.item && e.type === 'permission.parked') acc(e.item, e.ts).e.parks += 1;

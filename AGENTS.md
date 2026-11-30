@@ -192,6 +192,17 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   pictures attached since the previous one (`attached`) and its advisory `flags` (`{path, cell?, reason, severity?}`,
   also added by `add_note`). The item page shows them first (flagged first, compare pairs grouped by name); flags never
   touch approval, holds or the merge. A picture may be `attachments.image_max_bytes` (`managedLimit`).
+- The advisory evaluator (#569, `evaluator`, off by default; an item's authoritative `evaluate` overrides it) reads an item
+  in review's Description, Plan and `origin/<base>...<branch>` diff while CI is awaited and files `by: evaluator` flags
+  (`path` optional) on `review_handoff`, kept across the worker's next report. Advisory only: nothing it writes is read by
+  approval, a hold or the merge, and it never blocks, holds or reopens. It is no turn of the item's: a side task off the tick
+  (`engine/evaluator.ts`, as the audit), one at a time, no slot, no job, awaited by nothing, so the merge chain never sees it;
+  a look whose item merged, was taken over or discarded, or whose session started a turn, is ended and what stood is put back.
+  `evaluation` (operational) is its memory: the intent (`running`) is persisted before the model is asked, a restart asks once
+  more and never a third time, a quiet failure is retried once (#241), and `patch` (the diff's added and removed lines, hashed)
+  makes a rebase-only head no new look; `max_per_item` diffs per item. One capped custom turn on `evaluator.model` (else the
+  orchestrator's), Read/Grep/Glob and `report_evaluation` only, no `secret_env`; journaled `evaluation` and one `usage.turn`
+  (role `evaluator`, stage `evaluation`), never the item's totals. `wake_on_problem` (off) wakes `evaluation_flagged` once.
 - An item that returns to QUEUED after an icebox/backlog round-trip reuses the
   worktree it already has; setup hooks are not re-run.
 - A hold (`skip_merge`) carries its reason in `hold_reason`, which lasts exactly as long as the

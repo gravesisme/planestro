@@ -14,6 +14,7 @@ import { secretsNamedIn } from './secrets.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { NeedsYouWatch, type Wait } from './needsYou.ts';
 import { auditSlotDue, runEfficiencyAudit } from './efficiencyAudit.ts';
+import { Evaluator } from './evaluator.ts';
 import { stallWords, type RunnerStall } from './runners.ts';
 import { HeavyLock, ciOnSharedHost, heavyVerdict, heavyRejection, took, type HeavyVerdict } from './heavyRuns.ts';
 import type { ReviewImage, ReviewDiff, UndoTurnPreview } from './Engine.ts';
@@ -71,6 +72,8 @@ export class LiveEngine implements Engine {
   private readonly ciWorkflow: string;
   readonly orchestrator: Orchestrator;
   private readonly needsYou: NeedsYouWatch;
+  /** The advisory evaluator (#569): a side task off the tick, like the audit; no turn, job or slot of any item's. */
+  private readonly evaluator: Evaluator;
   /** Attachments, the review hand-off, auditions and hand-offs between items (#404, seam 1). */
   private readonly workerTools: WorkerTools;
   /** The review panel and Undo last turn with its checkpoints (#404, seam 2). */
@@ -352,6 +355,8 @@ export class LiveEngine implements Engine {
       retryOp: (id, by, message) => this.retryOp(id, by, message),
       continueAfterProviderSwitch: (id) => this.continueAfterProviderSwitch(id),
       driveEfficiencyAudit: () => this.driveEfficiencyAudit(),
+      driveEvaluations: () => this.evaluator.drive(),
+      superviseEvaluations: () => this.evaluator.supervise(),
       drivePendingTurns: () => this.drivePendingTurns(),
       nudgeStaleReviews: () => this.nudgeStaleReviews(),
       driveStaleBlocks: () => this.driveStaleBlocks(),
@@ -465,6 +470,20 @@ export class LiveEngine implements Engine {
       poke: () => this.poke(),
       usageSeen: (r, runner) => this.guards.usageSeen(r, runner),
     }, emit, (l, m) => this.note(l, m), () => this.guards.paused || this.guards.draining);
+    this.evaluator = new Evaluator({
+      store,
+      ports,
+      get stopping() { return stopping(); },
+      turns: this.turns,
+      now: () => this.now(),
+      note: (level, message) => this.note(level, message),
+      absWorktree: (rel) => this.absWorktree(rel),
+      modelFor: (row) => this.orchestrator.modelForWake(undefined, row),
+      guarded: (runner, account) => this.guarded(runner, account),
+      usageSeen: (r, key) => this.guards.usageSeen(r, key),
+      recordUnavailable: (def, limit, manual, account) => this.guards.recordUnavailable(def, limit, manual, account),
+      wakeOrchestrator: (type, item, data) => this.wakeOrchestrator(type, item, data),
+    });
     this.needsYou = new NeedsYouWatch(store, {
       announce: (w) => this.announceWait(w),
       now: () => Date.parse(this.now()),
@@ -510,7 +529,7 @@ export class LiveEngine implements Engine {
     for (const t of this.turns.values()) t.abort.abort();
     this.slots.wakeSlotWaiters();   // a turn waiting for a slot sees `stopping` and ends; stop() waits on its job
     this.auditAbort?.abort();
-    await Promise.allSettled([...this.jobs.values(), orchestratorStopped, this.auditing]);
+    await Promise.allSettled([...this.jobs.values(), orchestratorStopped, this.auditing, this.evaluator.stop()]);
   }
 
   // ---- guards (#404, seam 3): the pause, the usage and disk guards, model outages and drain live in guards.ts ----
@@ -550,7 +569,7 @@ export class LiveEngine implements Engine {
     return `${(this.store.config.notifications.base_url ?? this.opts.listenUrl ?? 'http://127.0.0.1:4300').replace(/\/+$/, '')}${path}`;
   }
   /** A store event: whether an item now needs you, or a question opened (NeedsYouWatch). */
-  observe(e: ServerEvent): void { this.needsYou.observe(e); if (e.type === 'config.updated') { this.guards.armModelResume(); this.slots.wakeSlotWaiters(); } }
+  observe(e: ServerEvent): void { this.needsYou.observe(e); if (e.type === 'item.updated') this.evaluator.supervise(e.id); if (e.type === 'config.updated') { this.guards.armModelResume(); this.slots.wakeSlotWaiters(); } }
   /** A client's heartbeat: someone is at a planestro tab, so a wait can be answered there before it is announced. */
   clientActive(): void { this.needsYou.clientActive(); }
 
@@ -2700,6 +2719,7 @@ export class LiveEngine implements Engine {
     if (!why) throw new Error('say why it is discarded: it goes on the closed pull request');
     let refusal = this.discardRefusal(id);
     if (refusal) throw new Error(refusal);
+    this.evaluator.abort(id, 'you discarded this item');
     // A live turn is stopped and waited for: nothing is removed under a running session.
     if (this.turns.has(id)) {
       const { ops, said } = this.stopSessionWork(id, 'you discarded this item');
@@ -3025,6 +3045,8 @@ export class LiveEngine implements Engine {
   private stopSessionWork(id: string, why: string): { ops: ItemOp[]; said: string[] } {
     const fm = this.store.requireItem(id).file.frontmatter;
     const said: string[] = [];
+    // The evaluator's look at it (#569) ends too: advisory, so it is not among what is said to have been stopped.
+    this.evaluator.abort(id, why);
     const turn = this.turns.get(id);
     if (turn) { this.scheduler.stoppedFor.set(id, why); turn.abort.abort(); said.push(`its ${turn.phase} turn`); }
     const followUp = this.followUps.delete(id);
