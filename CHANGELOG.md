@@ -36,6 +36,13 @@
 
 ### Added
 
+- An opt-in, advisory evaluator (#569, `evaluator.enabled`, off by default; an item's `evaluate` overrides it): while a
+  pull request waits for CI, one capped, read-only session on a model of your choosing reads the item, its approved plan
+  and the branch's diff and flags what the diff leaves undone or does beyond its scope. The findings are listed on the
+  item above its review, as the evaluator's; they never touch approval, a hold or the merge, and no merge waits for the
+  check. One check per diff (a rebase alone is not a new one); its cost is its own line on the Usage page and in the
+  item's Efficiency panel. `evaluator.wake_on_problem` (off) wakes the orchestrator once for a `problem` finding.
+  The data dir's schema is now 10: a review flag may name no file and says who raised it.
 - An item submitted too early can go back to Not yet submitted after work has started and before its pull request exists
   (#584): the board's **Move to BACKLOG**, the operator MCP's `move_item` and the orchestrator's new `return_to_backlog`
   stop its turn, drop its hold and block, keep its plan in Notes and leave its worktree and branch in place; with a pull

@@ -426,6 +426,50 @@ day after one with no turns is skipped without a wake; a slot that began is neve
 | `efficiency_audit.budget_usd` | `1` | The hard cap on one audit, for a runner that reports dollars. |
 | `efficiency_audit.budget_tokens` | `60000` | The cap for a runner that reports tokens. |
 
+### Evaluator (advisory)
+
+CI says a diff passes; the orchestrator says a plan is sound; nothing says the diff does what the item and its
+approved plan asked for (#569). With `evaluator.enabled`, a second session that did not write the change reads the
+item's description, its approved plan and `git diff origin/<base>...<branch>` while the pull request waits for CI, and
+files what the diff leaves undone, does more narrowly than promised or does beyond the item's scope. Its findings are
+flags on the item's hand-off, marked as the evaluator's and listed on the item page above the review.
+
+It is advisory, and only that. A finding is never read by approval, a hold or the merge; the evaluator never blocks,
+holds or reopens an item; no merge waits for it. It runs beside the merge queue, not in it: a check still running when
+its item merges is ended and its findings dropped. Off by default, per project; an item's **evaluator** select on its
+page (`evaluate: true | false` in its file) overrides the project either way.
+
+- **One check per diff.** What is remembered is a fingerprint of the lines the branch adds and removes against its
+  base, so a rebase alone (other context, other line numbers) is not a new diff and is not checked again. A fix turn
+  that changes the diff is, up to `max_per_item` different diffs per item.
+- **Reading only.** The session has Read, Grep and Glob and one tool, `report_evaluation`. It has no shell, cannot edit
+  or push, has none of a worker's tools, and gets no `secret_env`; the secret-file deny list applies to it as to every
+  session. On a Codex model it runs in Codex's read-only sandbox.
+- **Bounded.** One capped session per check (`budget_usd` or `budget_tokens`), ended after `timeout_min`. The diff goes
+  into the prompt up to `max_diff_chars`: files whole, in git's order, while they fit; a file larger than half the
+  limit, or than what is left, is cut at a line end and marked; once under 400 characters are left the rest are named
+  with their size. The prompt lists what was cut, and the session can read those files in the worktree.
+- **Recoverable.** The check's intent is written to the item (`evaluation`) before the model is asked. A restart finds
+  it and asks once more, never a third time; a check that failed before it did anything is retried once after
+  `concurrency.transient_retry_after_s`; any other failure is said once in the item's Activity and left. It waits while
+  automation is paused or its model's usage guard is up, is ended when you take the item over or discard it, and in
+  dry-run says what it would do.
+- **Counted.** Each check is one `usage.turn` with role `evaluator` and stage `evaluation`: its own line on the Usage
+  page and in the item's **Efficiency** panel. It never counts against the item's own budget.
+
+Its prompt is `evaluate-handoff` in the prompt library ([Prompts](prompts.md)), yours to edit.
+
+| Key | Default | |
+|---|---|---|
+| `evaluator.enabled` | `false` | Check each item's hand-off. An item's `evaluate` overrides it. |
+| `evaluator.model` | unset | The model row that reads the diff; unset, the orchestrator's. It must be one that can orchestrate. A cheaper model than the orchestrator's is usually enough. |
+| `evaluator.budget_usd` | `0.5` | The hard cap on one check, for a runner that reports dollars. |
+| `evaluator.budget_tokens` | `60000` | The cap for a runner that reports tokens. |
+| `evaluator.max_diff_chars` | `60000` | How much of the diff goes into the prompt before files are cut or named only. |
+| `evaluator.max_per_item` | `3` | How many different diffs of one item are checked. |
+| `evaluator.timeout_min` | `10` | A check with no report after this long is ended and said in Activity. |
+| `evaluator.wake_on_problem` | `false` | A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`) to judge it. planestro still holds and blocks nothing for a finding; the orchestrator may message the worker or hold the pull request with its own tools. |
+
 ### Releases
 
 `releases.sections` is the list of sections a release has, in order ([Releases](releases.md)).
