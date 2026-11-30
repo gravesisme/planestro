@@ -199,11 +199,11 @@ export class CodexAppServerPort implements AgentPort {
     const failed = (e: unknown) => { result.isError = true; result.error = (e as Error).message; result.subtype = 'runner_error'; interrupt(); };
     /** The held calls in flight (#597): awaited with the chain before the turn's result is read. */
     const heldCalls = new Set<Promise<void>>();
-    const toolCall = async (m: Rpc, p: any) => {
+    const toolCall = async (m: Rpc, p: Parameters<ScopedTools['call']>[0]) => {
       const valid = scope && p.threadId === thread && p.turnId === turn && !stopped;
       const isReport = valid && REPORTS.has(p.tool);
       let report: UndeliveredReport | undefined;
-      if (isReport) report = { tool: p.tool, args: p.arguments, error: 'tool dispatch interrupted' };
+      if (isReport) report = { tool: p.tool as UndeliveredReport['tool'], args: p.arguments as UndeliveredReport['args'], error: 'tool dispatch interrupted' };
       try {
         if (!valid) throw new Error('Rejected: stale or foreign turn');
         scope!.validate(p);
