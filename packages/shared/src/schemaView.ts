@@ -93,3 +93,11 @@ export function runnerTurnSettings(m: Pick<ModelDef, 'runner' | 'codex_effort' |
   return { ...(m.codex_effort ? { effort: m.codex_effort } : {}), ...(m.codex_tier ? { serviceTier: m.codex_tier } : {}), ...(m.skills ? { skills: true as const } : {}), ...(m.native_images ? { nativeImages: true as const } : {}) };
 }
 export function canPlan(m: Pick<ModelDef, 'runner' | 'external' | 'codex_transport'>): boolean { return modelCapabilities(m).plan; }
+
+/**
+ * Whether the advisory evaluator looks at an item's hand-offs (#569): the item's own `evaluate` when it is set, else the
+ * project's `evaluator.enabled`. Never an epic: its children's pull requests are what it would read.
+ */
+export function evaluationOn(config: { evaluator?: { enabled?: boolean } }, fm: { kind?: string; evaluate?: boolean }): boolean {
+  return fm.kind !== 'epic' && (fm.evaluate ?? Boolean(config.evaluator?.enabled));
+}

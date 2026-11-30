@@ -8,15 +8,16 @@ import { cacheHitRate, splitBudgetTokens, type TokenSplit } from './tokens.ts';
  * Nothing is backfilled: item spend before #107 summed running totals, so older numbers are not to be trusted.
  */
 export const USAGE_TURN = 'usage.turn';
-export type UsageRole = 'planner' | 'worker' | 'orchestrator';
-export const USAGE_ROLES: UsageRole[] = ['planner', 'worker', 'orchestrator'];
+/** `evaluator`: the advisory check of a hand-off against its item and plan (#569). */
+export type UsageRole = 'planner' | 'worker' | 'orchestrator' | 'evaluator';
+export const USAGE_ROLES: UsageRole[] = ['planner', 'worker', 'orchestrator', 'evaluator'];
 
 export interface UsageTurn {
   provider: string;
   /** The model the runner was asked for (its own id, e.g. `claude-opus-4-5`), else the row's label. */
   model: string;
   role: UsageRole;
-  /** What ran: `planning_turn`, `implement_turn`, `conflict_session`, `orchestrator_wake`. */
+  /** What ran: `planning_turn`, `implement_turn`, `conflict_session`, `orchestrator_wake`, `evaluation`. */
   op: string;
   /** Dollars, only from a runner that reports them (the turn's own share, #64). */
   usd?: number;
@@ -44,13 +45,14 @@ export interface UsageTurn {
   subtype: string;
 }
 
-/** The part of an item's run a turn belongs to (#346): CI and review fixes are worker turns once the PR is open. */
-export type UsageStage = 'planning' | 'implementation' | 'fix' | 'conflict' | 'orchestrator';
-export const USAGE_STAGES: UsageStage[] = ['planning', 'implementation', 'fix', 'conflict', 'orchestrator'];
+/** The part of an item's run a turn belongs to (#346): CI and review fixes are worker turns once the PR is open; `evaluation` is the advisory evaluator's look at a hand-off (#569). */
+export type UsageStage = 'planning' | 'implementation' | 'fix' | 'conflict' | 'evaluation' | 'orchestrator';
+export const USAGE_STAGES: UsageStage[] = ['planning', 'implementation', 'fix', 'conflict', 'evaluation', 'orchestrator'];
 /** A turn's stage: as recorded, else from its op (an implement turn recorded before #346 counts as implementation). */
 export function usageStage(u: Pick<UsageTurn, 'stage' | 'op' | 'role'>): UsageStage {
   if (u.stage) return u.stage;
   if (u.role === 'orchestrator' || u.op === 'orchestrator_wake') return 'orchestrator';
+  if (u.role === 'evaluator') return 'evaluation';
   if (u.op === 'planning_turn' || u.role === 'planner') return 'planning';
   if (u.op === 'conflict_session') return 'conflict';
   return 'implementation';

@@ -58,6 +58,8 @@ export interface SettingDef {
   options?: { value: string; label: string }[];
   /** `model` control: only models that can plan. */
   planners?: boolean;
+  /** `model` control: the setting may be unset; this names what unset means (the first option). */
+  unset?: string;
   placeholder?: string;
   mono?: boolean;
   /** Takes effect the next time planestro starts. */
@@ -175,6 +177,17 @@ export const SETTINGS: readonly SettingDef[] = [
   C({ key: 'efficiency_audit.days', tab: 'orchestrator', group: 'Daily efficiency audit', label: 'Days read', summary: 'How many days, up to yesterday, the digest covers.', control: 'number', unit: 'days', min: 1 }),
   C({ key: 'efficiency_audit.budget_usd', tab: 'orchestrator', group: 'Daily efficiency audit', label: 'At most', summary: 'The hard cap on one audit, for a runner that reports dollars.', control: 'number', unit: '$', min: 0.01 }),
   C({ key: 'efficiency_audit.budget_tokens', tab: 'orchestrator', group: 'Daily efficiency audit', label: 'Or at most', summary: 'The cap for a runner that reports tokens.', control: 'number', unit: 'tokens', min: 1000 }),
+  C({ key: 'evaluator.enabled', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'Check each hand-off against its item', summary: "While a pull request waits for CI, one read-only session reads the item, its approved plan and the branch's diff, and flags what the diff leaves undone or does beyond its scope.", control: 'toggle',
+    detail: ['CI says a diff passes; it does not say the diff does what was asked. The findings appear on the item above its review, marked as the evaluator\'s. They are advice for whoever reviews the pull request: nothing they say is read by approval, a hold or the merge, no merge waits for the check, and an item that merges first is simply not checked.', 'One check per diff: a rebase alone is not a new diff, a fix turn that changes the diff is. An item can turn it on or off for itself on its page. Each check is a turn in the Usage page and the item\'s Efficiency panel, under Evaluator; it never counts against the item\'s own budget.', 'It reads only: no shell, no edits, none of a worker\'s tools, and no secret_env.'] }),
+  C({ key: 'evaluator.model', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'Model', summary: 'The model that reads the diff: a cheaper one than the orchestrator\'s is usually enough.', control: 'model', planners: true, unset: "The orchestrator's model" }),
+  C({ key: 'evaluator.budget_usd', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'At most', summary: 'The hard cap on one check, for a runner that reports dollars.', control: 'number', unit: '$', min: 0.01 }),
+  C({ key: 'evaluator.budget_tokens', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'Or at most', summary: 'The cap for a runner that reports tokens.', control: 'number', unit: 'tokens', min: 1000 }),
+  C({ key: 'evaluator.max_diff_chars', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'Diff given', summary: 'How much of the diff goes into the prompt. Past it, files are cut at a line or named only, and the session reads them in the worktree.', control: 'number', unit: 'characters', min: 2000,
+    detail: ['Files go in whole, in git\'s order, while they fit. One larger than half of this, or than what is left, is cut at a line end and marked; once under 400 characters are left the rest are named with their size. The prompt lists what was cut.'] }),
+  C({ key: 'evaluator.max_per_item', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'Checks per item', summary: 'How many different diffs of one item are checked. Fix turns past it are not.', control: 'number', min: 1 }),
+  C({ key: 'evaluator.timeout_min', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'Give up after', summary: 'A check with no report after this long is ended and said in Activity. Nothing was waiting on it.', control: 'number', unit: 'min', min: 0.01 }),
+  C({ key: 'evaluator.wake_on_problem', tab: 'orchestrator', group: 'Evaluator (advisory)', label: 'Wake the orchestrator on a problem', summary: 'A finding of severity "problem" wakes the orchestrator once to judge it. Off: findings only appear on the item.', control: 'toggle',
+    detail: ['The wake carries the findings and says they are a second opinion. The orchestrator may message the worker or hold the pull request with its own tools; planestro itself holds and blocks nothing for a finding.'] }),
   C({ key: 'orchestrator.triage', tab: 'orchestrator', group: 'What it may decide', label: 'Handles stops first', summary: "A block or a worker's question goes to it before you. It fixes what it can and brings you one plain decision card.", control: 'toggle',
     detail: ['It resolves what is within its authority (unblock with an instruction, answer from the brief, retry a transient failure, fix a wrong parent or base and recreate an empty worktree) or turns the stop into one decision card, with its recommendation first.'] }),
   C({ key: 'orchestrator.triage_timeout_min', tab: 'orchestrator', group: 'What it may decide', label: "Then it's yours after", summary: 'An item still in triage after this long comes to you exactly as it stopped.', control: 'number', unit: 'min', min: 0.01,

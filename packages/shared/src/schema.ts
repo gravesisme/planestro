@@ -7,7 +7,7 @@ import { parseCron, validTimeZone } from './cron.ts';
 import { PRIORITIES, RELEASE_STATUSES, DEFAULT_RELEASE_SECTIONS, RUNNERS, CODEX_EFFORTS, CODEX_TIERS } from './schemaView.ts';
 export * from './schemaView.ts';
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export const STATUSES = [
   'NOT_YET_SUBMITTED', 'QUEUED', 'PLAN_IN_PROGRESS', 'PLAN_READY',
@@ -48,14 +48,20 @@ export const REVIEW_FLAG_SEVERITIES = ['info', 'warn', 'problem'] as const;
  * Advisory only: a flag never blocks approval, a merge or a hold's release.
  */
 export const ReviewFlag = z.object({
-  /** A worktree-relative path: a file the branch changed, or one it attached. */
-  path: z.string().min(1),
+  /** A worktree-relative path: a file the branch changed, or one it attached. A worker's flag always has one; the evaluator's may be about no one file (#569). */
+  path: z.string().min(1).optional(),
   /** A named frame or cell inside it (a contact sheet's `row 3, col 2`). */
   cell: z.string().optional(),
   reason: z.string().min(1),
   severity: z.enum(REVIEW_FLAG_SEVERITIES).optional(),
+  /** Who raised it when it was not the worker (#569): the advisory evaluator. Unset: the worker's own. */
+  by: z.enum(['evaluator']).optional(),
 });
 export type ReviewFlag = z.infer<typeof ReviewFlag>;
+/** What a worker may hand in (#372): a flag on a file, never one marked as someone else's. */
+export const WorkerReviewFlag = ReviewFlag.omit({ by: true }).required({ path: true });
+/** How one evaluation stands (#569): begun, reported, given up on, or not possible. */
+export const EVALUATION_STATES = ['running', 'done', 'failed', 'skipped'] as const;
 
 /**
  * Field classification (enforced by tests):
@@ -66,14 +72,14 @@ export type ReviewFlag = z.infer<typeof ReviewFlag>;
 export const AUTHORITATIVE_KEYS = [
   'schema', 'id', 'kind', 'parent', 'title', 'category', 'priority', 'release', 'status', 'rank',
   'planner', 'implementer', 'allow_model_fallback', 'auto_approve_plan', 'budget_usd', 'budget_turns', 'budget_tokens', 'mcp_budget', 'depends_on', 'attachments',
-  'merge_policy', 'base_branch_override', 'loop', 'source', 'account',
+  'merge_policy', 'base_branch_override', 'loop', 'source', 'account', 'evaluate',
 ] as const;
 export const OPERATIONAL_KEYS = [
   'created_at', 'updated_at', 'queued_at', 'started_at', 'plan_ready_at', 'plan_approved_at',
   'pr_created_at', 'merged_at', 'finished_at', 'iceboxed_at',
   'branch', 'worktree', 'pr', 'session_id', 'agent_sessions', 'session_context', 'awaiting', 'awaiting_data', 'triage', 'resume_after', 'taken_over',
   'op', 'op_started_at', 'op_data', 'plan_revisions', 'ci_head_sha', 'ci_result', 'ci_failed_count',
-  'merge_order', 'skip_merge', 'hold_reason', 'hold_waits_on', 'review_hold', 'review_handoff', 'loop_state', 'delivered', 'validated_by', 'parts', 'blocked', 'blocked_reason', 'cost_usd', 'turns', 'agent_turns', 'tokens',
+  'merge_order', 'skip_merge', 'hold_reason', 'hold_waits_on', 'review_hold', 'review_handoff', 'evaluation', 'loop_state', 'delivered', 'validated_by', 'parts', 'blocked', 'blocked_reason', 'cost_usd', 'turns', 'agent_turns', 'tokens',
   'imported_from', 'dates_estimated', 'scheduled_from', 'created_by',
 ] as const;
 export const DERIVED_KEYS = ['base_branch', 'lane', 'external', 'children', 'deps_satisfied', 'waits_on', 'needs_you'] as const;
@@ -122,6 +128,8 @@ export const ItemFrontmatter = z.object({
    * issue from being imported twice. `closes`: its PR says `Closes #N`, so merging it closes the issue; only on request.
    */
   source: z.object({ github_issue: z.number().int().positive(), closes: z.boolean().optional() }).passthrough().optional(),
+  /** This item's own answer to `evaluator.enabled` (#569): true has its hand-offs checked though the project's are not, false never. Unset: the project's. */
+  evaluate: z.boolean().optional(),
   /** The account (#242, `accounts` in planestro.local.yml) this item's turns run on for that account's runner, over its model row's: the user's "Continue on <account>". */
   account: z.string().min(1).optional(),
 
@@ -205,6 +213,18 @@ export const ItemFrontmatter = z.object({
    * them first as "Latest hand-off") and its advisory flags, flagged pictures first. Replaced by the next report.
    */
   review_handoff: z.object({ at: ts, attached: z.array(z.string()).default([]), flags: z.array(ReviewFlag).optional() }).passthrough().optional(),
+  /**
+   * The advisory evaluator's memory for this item (#569): the diff it last looked at (`patch`: a fingerprint of the added and
+   * removed lines against the base, so a rebase alone leaves it unchanged), the head it stood on, and how that look ended.
+   * `running` is the intent, persisted before the model is asked: a restart finds it and asks once more, never a third time
+   * (`attempts`). `runs` counts the looks this item has had, against `evaluator.max_per_item`. Its findings are the
+   * `by: evaluator` flags of `review_handoff`; nothing here is read by approval, a hold or the merge.
+   */
+  evaluation: z.object({
+    patch: z.string(), head: z.string(), state: z.enum(EVALUATION_STATES), at: ts,
+    attempts: z.number().int().nonnegative().default(1), runs: z.number().int().nonnegative().default(0),
+    retry_at: ts.optional(), flags: z.number().int().nonnegative().optional(), reason: z.string().optional(),
+  }).passthrough().optional(),
   /** The loop's last reported iteration (#171): its tally of checks passing and its one-line note. */
   loop_state: z.object({ iteration: z.number().int().nonnegative(), passing: z.number().int().nonnegative(), total: z.number().int().nonnegative(), line: z.string().optional(), at: ts }).passthrough().optional(),
   /** What this item's branch changed, recorded from git as it merged — so items that waited on it can be told, long after the branch is gone. */
@@ -233,7 +253,7 @@ export type SectionTitle = (typeof SECTION_TITLES)[number];
 export const PROMPT_KINDS = ['template', 'action', 'partial'] as const;
 export const PROMPT_ROLES = [
   'worker_system', 'plan', 'implement', 'resume_context', 'commit_dirty_tree', 'ci_failed',
-  'rebase_conflict', 'cleanup', 'orchestrator_system', 'orch_wake', 'fresh_brief',
+  'rebase_conflict', 'cleanup', 'orchestrator_system', 'orch_wake', 'fresh_brief', 'evaluate',
 ] as const;
 export const PromptFrontmatter = z.object({
   schema: z.number().int().positive(),
@@ -521,6 +541,26 @@ export const Config = z.object({
     budget_usd: z.number().positive().default(1),
     budget_tokens: z.number().int().positive().default(60_000),
   }).default({ enabled: false, cron: '30 3 * * *', days: 7, budget_usd: 1, budget_tokens: 60_000 }),
+  /**
+   * The advisory evaluator (#569): while an item's pull request waits for CI, one capped, read-only session on `model` (unset:
+   * the orchestrator's) reads the item, its approved plan and the branch's diff against its base, and files what the diff
+   * leaves undone or does beyond its scope as `review_handoff.flags` (`by: evaluator`). Advisory only: nothing it says is
+   * read by approval, a hold or the merge, and no merge waits for it. Off until enabled; an item's `evaluate` overrides it.
+   * One look per diff (a rebase alone is not a new diff), at most `max_per_item` per item, each capped at `budget_usd`
+   * (a runner that reports dollars) or `budget_tokens` and ended after `timeout_min`. The diff goes in whole up to
+   * `max_diff_chars`; past that, files are cut or named only and the session reads them in the worktree.
+   */
+  evaluator: z.object({
+    enabled: z.boolean().default(false),
+    model: z.string().min(1).optional(),
+    budget_usd: z.number().positive().default(0.5),
+    budget_tokens: z.number().int().positive().default(60_000),
+    max_diff_chars: z.number().int().min(2000).default(60_000),
+    max_per_item: z.number().int().positive().default(3),
+    timeout_min: z.number().positive().default(10),
+    /** A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`); it still blocks and holds nothing by itself. */
+    wake_on_problem: z.boolean().default(false),
+  }).default({ enabled: false, budget_usd: 0.5, budget_tokens: 60_000, max_diff_chars: 60_000, max_per_item: 3, timeout_min: 10, wake_on_problem: false }),
   test_runs: z.object({
     /** Command prefixes that run tests, e.g. `npm test`, `./tools/run_checks.sh`. Empty: nothing is recorded. */
     patterns: z.array(z.string().min(1)).default([]),

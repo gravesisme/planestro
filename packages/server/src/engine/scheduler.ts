@@ -77,6 +77,9 @@ export interface SchedulerContext {
   /** The engine's own drivers the tick runs, in its order. */
   continueAfterProviderSwitch(id: string): void;
   driveEfficiencyAudit(): void;
+  /** The advisory evaluator (#569): its looks at the hand-offs in review, and the end of one whose item moved on. */
+  driveEvaluations(): void;
+  superviseEvaluations(): void;
   drivePendingTurns(): void;
   nudgeStaleReviews(): void;
   driveStaleBlocks(): void;
@@ -113,6 +116,8 @@ export class Scheduler {
     if (this.ctx.stopping) return;
     // Before the drain and pause checks: a paused engine's running turns still finish, or hang, and a drain waits on them (#543).
     this.driveQuietTurns();
+    // Before them too (#569): an evaluator's look at an item a person took over, or that left review, ends whatever else is held.
+    this.ctx.superviseEvaluations();
     // Before the pause check: while automation is paused the orchestrator is not woken, so nothing may sit in triage.
     if (this.ctx.guards.draining) return;
     try { this.ctx.triage.driveTriage(); } catch (e) { this.ctx.note('error', `triage: ${(e as Error).message}`); }
@@ -130,6 +135,7 @@ export class Scheduler {
       // Before admission, so an item a schedule submits starts on this pass.
       driveSchedules(this.ctx.store, new Date(Date.parse(this.ctx.now())), { submit: (id, why) => { this.ctx.triage.submitAsUser(id, why); }, note: (l, m) => this.ctx.note(l, m) });
       this.ctx.driveEfficiencyAudit();
+      this.ctx.driveEvaluations();
       this.ctx.drivePendingTurns();
       this.driveTimedRetries();
       for (const item of this.ctx.store.listItems()) this.ctx.continueAfterProviderSwitch(item.id);

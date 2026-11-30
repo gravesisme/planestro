@@ -94,6 +94,12 @@ export function applyConfigSettings(store: DataStore, body: unknown): Config {
       if (!m || !canPlan(m)) throw new Error(`orchestrator.model: ${v} does not have orchestration capability in models:`);
       w[1] = m.id; // Settings writes the id, whatever it was given
     }
+    // The evaluator's model (#569) runs as a wake does: read-only, with planestro's own tool. Unset: the orchestrator's.
+    if (def.key === 'evaluator.model' && typeof v === 'string') {
+      const m = findModel(next, v);
+      if (!m || !canPlan(m)) throw new Error(`evaluator.model: ${v} does not have orchestration capability in models:`);
+      w[1] = m.id;
+    }
   }
   assertNoNewProblems(store.config, next);
   return store.updateConfig((doc) => { for (const [def, v] of writes) setDoc(doc, def.key.split('.'), v); }, `config: ${describe(writes, store.config)}`);
@@ -147,6 +153,7 @@ export function removeModel(store: DataStore, id: string): Config {
   const users = [
     cfg.defaults.planner === id && 'the default planner', cfg.defaults.implementer === id && 'the default implementer',
     findModel(cfg, cfg.orchestrator.model)?.id === id && 'the orchestrator',
+    cfg.evaluator.model !== undefined && findModel(cfg, cfg.evaluator.model)?.id === id && 'the evaluator',
     ...cfg.models.filter((m) => m.fallback === id).map((m) => `${m.label}'s fallback`),
     ...store.listItems().filter((i) => !['FINISHED', 'ICEBOX'].includes(i.file.frontmatter.status) && (i.file.frontmatter.planner === id || i.file.frontmatter.implementer === id)).map((i) => i.id),
   ].filter(Boolean);

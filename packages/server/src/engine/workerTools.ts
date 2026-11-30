@@ -1,7 +1,7 @@
 import { join, relative, isAbsolute } from 'node:path';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { z } from 'zod';
-import { managedLimit, ReviewFlag, Audition, auditionProblem, takePathProblem, auditionTakes, getSection, isoLocal, type Status } from '@planestro/shared';
+import { managedLimit, WorkerReviewFlag, type ReviewFlag, Audition, auditionProblem, takePathProblem, auditionTakes, getSection, isoLocal, type Status } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { TurnPhase } from './ports.ts';
 import { AUDITION_PARKED } from './parks.ts';
@@ -34,7 +34,7 @@ const ATTACHABLE = /\.(png|jpe?g|gif|webp|svg|mp4|webm|mov)$/i;
 export const ATTACH_PER_CALL = 48;
 const REVIEW_PICTURE = /\.(png|jpe?g|gif|webp)$/i;
 const MAX_REVIEW_FLAGS = 100;
-const flagLine = (flags: ReviewFlag[]) => flags.slice(0, 5).map((f) => `${f.path}${f.cell ? ` (${f.cell})` : ''}: ${f.reason}`).join('; ').slice(0, 400) + (flags.length > 5 ? ` (+${flags.length - 5} more)` : '');
+const flagLine = (flags: ReviewFlag[]) => flags.slice(0, 5).map((f) => `${f.path ?? '(no one file)'}${f.cell ? ` (${f.cell})` : ''}: ${f.reason}`).join('; ').slice(0, 400) + (flags.length > 5 ? ` (+${flags.length - 5} more)` : '');
 
 export class WorkerTools {
   constructor(private readonly ctx: WorkerToolsContext) {}
@@ -51,9 +51,11 @@ export class WorkerTools {
     // Stamps are to the second: one the previous hand-off already showed is not its again.
     const before = new Set(fm.review_handoff?.attached ?? []);
     const attached = fm.attachments.filter((a) => a.kind === 'managed' && REVIEW_PICTURE.test(a.path) && a.added_at >= since && !before.has(a.path)).map((a) => a.path);
-    const parsed = flags === undefined ? undefined : z.array(ReviewFlag).max(MAX_REVIEW_FLAGS).safeParse(flags);
+    const parsed = flags === undefined ? undefined : z.array(WorkerReviewFlag).max(MAX_REVIEW_FLAGS).safeParse(flags);
     const list = parsed?.success ? parsed.data : [];
-    const ops: ItemOp[] = [{ set: { review_handoff: { at, attached, ...(list.length ? { flags: list } : {}) } } }];
+    // The evaluator's findings (#569) are not the worker's to replace: they stand until it looks at a changed diff.
+    const kept = (fm.review_handoff?.flags ?? []).filter((f) => f.by === 'evaluator');
+    const ops: ItemOp[] = [{ set: { review_handoff: { at, attached, ...(list.length || kept.length ? { flags: [...list, ...kept] } : {}) } } }];
     if (list.length) ops.push({ activity: { actor: 'worker', text: `flagged for a look: ${flagLine(list)}` } });
     const said = parsed && !parsed.success ? `Flags not recorded: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'flags'}: ${i.message}`).join('; ').slice(0, 300)}.` : list.length ? `Flagged ${list.length} for a look.` : '';
     return { ops, attached: attached.length, said };
@@ -61,12 +63,12 @@ export class WorkerTools {
 
   /** Flags a worker adds with a note (#372): joined to its hand-off's (one per path and cell, the newest reason kept). */
   addReviewFlags(id: string, flags: unknown): string {
-    const parsed = z.array(ReviewFlag).max(MAX_REVIEW_FLAGS).safeParse(flags);
+    const parsed = z.array(WorkerReviewFlag).max(MAX_REVIEW_FLAGS).safeParse(flags);
     if (!parsed.success) return `Flags not recorded: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'flags'}: ${i.message}`).join('; ').slice(0, 300)}.`;
     if (!parsed.data.length) return '';
     const fm = this.ctx.store.requireItem(id).file.frontmatter;
     const prev = fm.review_handoff;
-    const key = (f: ReviewFlag) => `${f.path}\u0000${f.cell ?? ''}`;
+    const key = (f: ReviewFlag) => `${f.by ?? ''}\u0000${f.path ?? ''}\u0000${f.cell ?? ''}`;
     const merged = new Map((prev?.flags ?? []).map((f) => [key(f), f]));
     for (const f of parsed.data) merged.set(key(f), f);
     const all = [...merged.values()].slice(-MAX_REVIEW_FLAGS);
