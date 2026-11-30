@@ -107,6 +107,9 @@ orchestrator's `runner_status`, a worker's `runners_busy`) is said once per labe
 every item on it, never a triage each (`op_data.runner_stall`), and a runner taking a job again sends them back to CI (#216).
 A label is stalled when its runners are offline, or all busy with no job started or finished on it for `ci.timeout_min`
 (`LabelProgress`, in memory); a busy label whose jobs move is a queue, never a stall (#519).
+The runners API's `offline` is weighed against the jobs (#596): a runner a job in progress names is online (`runnerUp`), and a label a job
+was seen to start on inside `ci.timeout_min` is not offline (`startedMin`: a start, never a first reading or an API flip). Some of a label's
+runners offline while another works is a capacity note (`capacityNotes`: runner_status / runners_busy, the item's queue line), never a stall.
 A worker's heavy local run goes through `run_heavy` (`heavy_runs`, #218; matching Bash is redirected to it): one at a time
 (`HeavyLock`, in memory), each batch after any CI job on a `shared_labels` runner has ended, read from that same report.
 A batch or setup hook not yet started waits while paused (#534), in the same wait, abortable by the turn; a drain does not hold it.
@@ -114,6 +117,9 @@ Setup hooks of all worktrees share `concurrency.max_local_jobs` (1 by default: n
 queued again and said in Activity, before it blocks `hook_failed`, unless it timed out or could not start (`setupHookRetries`, #561).
 run_heavy is offered even with `heavy_runs` off, then with no lock or CI wait: the one run of any length past the CLI's 10-minute
 foreground cap (#502); a Bash call that hit the cap is told so, and the orchestrator counts either as one foreground harness run.
+A run_heavy call says where it stands while planestro holds it (#597, `HeavyCall`, in memory): Activity as it queues or starts to wait for CI,
+and runners_busy / runner_status list the held runs (who runs, who waits, behind what, how long); the app-server port answers a `held` call
+beside its one-at-a-time chain, and `report_blocked` is refused in words while the worker's own run_heavy is queued or running.
 What run_heavy runs is one judgment (`heavyVerdict`: nothing a deny refuses, only what the allow rules or, when on, the heavy
 patterns cover); a delegated Bash permission request carries its answer in one line, so a denial never points a worker at
 run_heavy for a command it refuses, and the refusal itself says what it would take (#583).
@@ -354,6 +360,16 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   the first (Settings → Access); the link carries the code, never a token, and `/pair` only fills it in. `/pair` trades
   it for a token whose sha256 alone lands in `paired_devices` (planestro.local.yml), read on
   every request so a revocation applies to the next one. The page never sees a hash (`publicLocal`).
+- The guard's host list follows the machine (#599, `liveHosts`): on a wildcard bind the interface addresses and hostname are read again on a Host
+  miss (at most every `HOSTS_MISS_REREAD_MS`) and on a hit against a reading older than `HOSTS_MAX_AGE_MS`; `allowed_hosts` and the declared
+  Origins are read from `store.local` per request. The Host is only looked up, never added.
+- An item's MCP call cap (`mcp_budget`, else the row's `mcp_calls_per_item`) is counted as each call is let through (`op_data.mcp_calls`) and settled when
+  its result arrives (#598, `mcpBudget.ts`, `onMcpResult` from both ports): a call the server answered with an error is handed back, at most as many as the
+  cap itself; one with no answer (timeout, lost connection, interrupt) stays counted. The worker is told beside the error, and after 3 failures in a row its
+  next call is refused once, in words (`op_data.mcp_failed`).
+- A paid implementer's plan states its calls on a line `MCP budget: <n>` (`mcpBudgetOf`: a heading, bullet, numbered step or bold reads too, a list's `1.` under it never, #600).
+  The approval form offers `mcp_budget`, else that line, else `op_data.mcp_budget_suggested`: the number the orchestrator's refused `approve_plan` (`mcp_budget`) named,
+  kept only while PLAN_READY (`DataStore.mutateItem` drops it), never a budget; only the user's approval sets one (#157).
 - Schema changes go through `packages/server/src/migrations` and bump
   `SCHEMA_VERSION`; a newer data dir opens read-only.
 - `planestro sample` (`packages/server/src/sample.ts`) is the no-credentials demo
