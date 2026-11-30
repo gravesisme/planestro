@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- MCP budget: a call the server answered with an error is no longer counted (#598): it is handed back, at most as many
+  as the cap; a timeout or a lost connection stays counted. The worker is told beside the error, and after 3 failures in
+  a row its next call is refused once, in words, so a batch is not sent into the same failure.
+- Plan approval: the MCP budget field is filled when the plan states its budget as a heading or a numbered step (#600),
+  the planner is told the exact line to write, and a number the orchestrator names for a plan that is yours to approve
+  is offered in the field.
+- A queued `run_heavy` says it is queued (#597): Activity and `runners_busy` show what it waits behind, its position and
+  the wait so far; a Codex worker's other planestro tools answer while it is pending, and `report_blocked` is refused
+  over the wait.
+- A runner label is no longer called offline while jobs move on it (#596): a runner a job in progress names counts as
+  online whatever GitHub's runners API lists, and "N of M runners for <label> are offline" is a note in `runner_status` /
+  `runners_busy` and on the item's queue line, never a stall.
+- A server listening on every interface answers the address the machine has now (#599): one that wakes on another
+  network no longer returns 403 until restarted, and a name added to `allowed_hosts` applies to the next request.
 - A held item whose rebase conflict the session resolved is pushed again (#594): the rebased head does not descend from
   the PR's, so the hold read it as diverged and the PR kept its old head, with no CI, until the hold was released.
   planestro now pushes its own finished rebase with a lease on the head it rebased from; a branch that moved by

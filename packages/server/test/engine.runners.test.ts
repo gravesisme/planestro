@@ -7,7 +7,8 @@ import { FakeWorld, DryRunGitPort, DryRunGhPort, DryRunProcPort, DryRunClaudePor
 import { workerTools } from '../src/engine/sessions/workerTools.ts';
 import { stateView } from '../src/routes/views.ts';
 import type { CiStatus, Ports, TurnOptions, TurnResult, CustomTurnOptions, RunnerReport } from '../src/engine/ports.ts';
-import { LabelProgress, stallOf, recovered } from '../src/engine/runners.ts';
+import { LabelProgress, stallOf, recovered, runnerStatusText, capacityNotes } from '../src/engine/runners.ts';
+import { ciOnSharedHost } from '../src/engine/heavyRuns.ts';
 import { makeFixture, sleep } from './helpers.ts';
 
 // #216: nobody in planestro could see the CI runners, so a sleeping self-hosted runner, a busy queue and a billing
@@ -195,5 +196,130 @@ describe('runner status (#216)', () => {
     expect(engine.runnerStalls()).toEqual([]);
     expect(wakes(store, 'runner_stalled')).toHaveLength(0);
     expect(activityOf(store, it.id)).not.toMatch(/looks stalled|is offline/);
+  }, 120_000);
+});
+
+// #596: GitHub's runners API listed hh-mac and hh-mac-2 `offline`, `busy: false` while hh-mac ran check jobs back to back
+// (and still did after hh-mac-2 came back and took one), and the banner said "Runner hh-mac is offline: HH-978 is waiting on it".
+describe('a runner the API lists offline is weighed against the jobs (#596)', () => {
+  const min = 60_000;
+  const off = (...jobs: RunnerReport['jobs']): RunnerReport => ({
+    runners: [{ name: 'hh-mac', online: false, busy: false, labels: MAC }, { name: 'hh-mac-2', online: false, busy: false, labels: MAC }],
+    jobs: [{ runId: 1, status: 'queued', labels: MAC }, ...jobs],
+  });
+  const watch = () => { const progress = new LabelProgress(); return { progress, quiet: (now: number) => ({ quietMin: (l: string) => progress.quietMin(l, now), startedMin: (l: string) => progress.startedMin(l, now), windowMin: 45 }) }; };
+
+  it('a job in progress naming one of the runners: no offline stall for a queued job on that label', () => {
+    const report = off({ runId: 7, status: 'in_progress', labels: MAC, runner: 'hh-mac' });
+    expect(stallOf(report, 1)).toBeUndefined();
+    const { progress, quiet } = watch();
+    progress.observe(report, 0);
+    expect(stallOf(report, 1, quiet(10 * min))).toBeUndefined();
+    // Wedged is still wedged (#519): the one runner that works is busy and nothing has moved for the window.
+    expect(stallOf(report, 1, quiet(50 * min))).toEqual(expect.objectContaining({ why: 'quiet' }));
+  });
+
+  it('the label took a job inside the window, with no runner on the job: no offline stall', () => {
+    const { progress, quiet } = watch();
+    progress.observe(off(), 0);
+    progress.observe(off({ runId: 7, status: 'in_progress', labels: MAC }), 10 * min);   // a job started
+    progress.observe(off(), 20 * min);                                                    // and finished: between two jobs
+    expect(stallOf(off(), 1, quiet(21 * min))).toBeUndefined();
+    expect(stallOf(off(), 1, quiet(54 * min))).toBeUndefined();
+    expect(stallOf(off(), 1, quiet(56 * min))).toEqual(expect.objectContaining({ label: 'hh-mac', why: 'offline', queued: true }));
+  });
+
+  it('every runner offline, no job in progress, nothing seen to start: offline as before, at once and past the window', () => {
+    const { progress, quiet } = watch();
+    expect(stallOf(off(), 1)).toEqual(expect.objectContaining({ why: 'offline' }));
+    progress.observe(off(), 0);
+    expect(stallOf(off(), 1, quiet(0))).toEqual(expect.objectContaining({ why: 'offline' }));   // a first reading is no start
+    progress.observe(off(), 60 * min);
+    expect(stallOf(off(), 1, quiet(60 * min))).toEqual(expect.objectContaining({ why: 'offline' }));
+    // A runner the API flips to offline moves the label's signature, and is no job starting.
+    const p2 = watch();
+    const on: RunnerReport = { ...off(), runners: off().runners.map((r) => ({ ...r, online: true })) };
+    p2.progress.observe(on, 0); p2.progress.observe(off(), 5 * min);
+    expect(stallOf(off(), 1, p2.quiet(6 * min))).toEqual(expect.objectContaining({ why: 'offline' }));
+  });
+
+  it('a running job whose runner is listed offline is a stall only when nothing was seen to start on the label', () => {
+    const report: RunnerReport = { runners: off().runners, jobs: [{ runId: 1, status: 'in_progress', labels: MAC, runner: 'hh-mac' }] };
+    expect(stallOf(report, 1)).toEqual(expect.objectContaining({ why: 'offline', queued: false }));
+    const { progress, quiet } = watch();
+    progress.observe({ ...report, jobs: [] }, 0); progress.observe(report, 5 * min);
+    expect(stallOf(report, 1, quiet(20 * min))).toBeUndefined();
+    expect(stallOf(report, 1, quiet(51 * min))).toEqual(expect.objectContaining({ why: 'offline', queued: false }));
+  });
+
+  it('a label called offline is back once a job in progress names one of its runners, or one was seen to start on it', () => {
+    const stall = stallOf(off(), 1)!;
+    expect(recovered(off(), [stall])).toBe(false);
+    expect(recovered(off({ runId: 7, status: 'in_progress', labels: MAC, runner: 'hh-mac-2' }), [stall])).toBe(true);
+    const { progress, quiet } = watch();
+    progress.observe(off(), 0);
+    expect(recovered(off(), [stall], quiet(5 * min))).toBe(false);
+    progress.observe(off({ runId: 7, status: 'in_progress', labels: MAC }), 6 * min); progress.observe(off(), 7 * min);
+    expect(recovered(off(), [stall], quiet(8 * min))).toBe(true);
+    // A wedged label (#519) is not back because the jobs it is wedged on still name their runners.
+    const wedged = off({ runId: 7, status: 'in_progress', labels: MAC, runner: 'hh-mac' });
+    const w = watch(); w.progress.observe(wedged, 0);
+    const quietStall = stallOf(wedged, 1, w.quiet(50 * min))!;
+    expect(recovered(wedged, [quietStall], w.quiet(51 * min))).toBe(false);
+  });
+
+  it('runner_status does not print OFFLINE for a label with a job in progress on one of its runners, and notes the capacity', () => {
+    const report = off({ runId: 7, status: 'in_progress', labels: MAC, runner: 'hh-mac' });
+    const text = runnerStatusText(report, 'acme/repo', 'now');
+    expect(text).not.toMatch(/OFFLINE/);
+    expect(text).toMatch(/hh-mac: 2 runners, 1 online \(1 offline\), 1 busy, 0 idle; 1 job queued, 1 running — no idle runner \(GitHub lists hh-mac offline, but a job in progress names it\)/);
+    expect(text).toMatch(/note: 1 of 2 runners for hh-mac is offline \(hh-mac-2\): the rest take its jobs, so its queue is slower, not stalled/);
+    expect(capacityNotes(report, 'builder')).toEqual([]);
+    // Both working (the API still listed both offline after hh-mac-2 was restarted): nothing is offline, so no note.
+    const both = off({ runId: 7, status: 'in_progress', labels: MAC, runner: 'hh-mac' }, { runId: 8, status: 'in_progress', labels: MAC, runner: 'hh-mac-2' });
+    expect(capacityNotes(both)).toEqual([]);
+    expect(runnerStatusText(both, 'acme/repo', 'now')).toMatch(/hh-mac: 2 runners, 2 online, 2 busy, 0 idle/);
+    // Between two jobs, or a job that names no runner: not OFFLINE either; with no sign of work at all it still is.
+    const { progress, quiet } = watch();
+    progress.observe(off(), 0); progress.observe(off({ runId: 7, status: 'in_progress', labels: MAC }), 10 * min);
+    expect(runnerStatusText(off({ runId: 7, status: 'in_progress', labels: MAC }), 'acme/repo', 'now')).toMatch(/0 online \(2 offline\).* — GitHub lists no runner online, yet a job is running on it: not offline/);
+    progress.observe(off(), 12 * min);
+    expect(runnerStatusText(off(), 'acme/repo', 'now', quiet(13 * min))).toMatch(/yet a job started on it 3 min ago: not offline/);
+    expect(runnerStatusText(off(), 'acme/repo', 'now', quiet(60 * min))).toMatch(/0 online \(2 offline\), 0 busy, 0 idle; 1 job queued, 0 running — OFFLINE/);
+    expect(capacityNotes(off())).toEqual([]);   // every runner offline is the stall's to say, not a capacity note
+  });
+
+  it('a heavy run yields to a job queued for a runner that is working though listed offline', () => {
+    expect(ciOnSharedHost(off({ runId: 7, status: 'in_progress', labels: MAC, runner: 'hh-mac' }), ['hh-mac'])).toEqual(['run 1 queued', 'run 7 running on hh-mac']);
+    expect(ciOnSharedHost(off(), ['hh-mac'])).toEqual([]);
+  });
+
+  it('an item queued behind one working runner the API lists offline raises no banner, and its queue line carries the capacity note', async () => {
+    const report = off();
+    const { store, engine } = await setup(report);
+    store.updateConfig((doc) => { doc.setIn(['ci', 'queue_timeout_min'], 100); }, 'config: short queue timeout');
+    engine.runnerStallGatherMs = 0;
+    // Each CI look moves the clock 7 min and hh-mac has another job: both runners stay listed offline throughout.
+    let clock = 0; let n = 0;
+    (engine as any).ciNow = () => clock;
+    (engine as any).ports.gh.ciForSha = async (_r: string, _b: string, sha: string): Promise<CiStatus> => {
+      clock += 7 * 60_000; n++;
+      report.jobs = [{ runId: 1, status: 'queued', labels: MAC }, { runId: 500 + n, status: 'in_progress', labels: MAC, runner: 'hh-mac' }];
+      (engine as any).runnersAt = 0;
+      return { state: 'pending', queued: true, runId: 1, sha };
+    };
+    const it = store.createItem({ title: 'Behind a runner listed offline', description: 'x' });
+    store.transition(it.id, 'QUEUED', 'user');
+    await engine.start();
+    await waitFor(() => fmOf(store, it.id).status === 'PLAN_READY');
+    await engine.approvePlan(it.id);
+    await waitFor(() => wakes(store, 'blocked_ci_timeout').length > 0, 60_000);
+    expect(fmOf(store, it.id).op_data?.runner_stall).toBeUndefined();
+    expect(engine.runnerStalls()).toEqual([]);
+    expect((stateView(store, engine, null).engine as any).runner_stalls).toBeUndefined();
+    expect(wakes(store, 'runner_stalled')).toHaveLength(0);
+    expect(activityOf(store, it.id)).not.toMatch(/looks stalled|is offline: |runner hh-mac is offline/);
+    expect(activityOf(store, it.id)).toMatch(/has waited \d+ min for a runner.*it is queued, not failing; 1 of 2 runners for hh-mac is offline \(hh-mac-2\)/);
+    expect(await engine.runnerStatus()).not.toMatch(/OFFLINE/);
   }, 120_000);
 });

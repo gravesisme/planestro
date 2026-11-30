@@ -124,6 +124,82 @@ describe('heavy local runs (#218)', () => {
   });
 });
 
+// #597 (HH-975): a run_heavy call waited 40 minutes (29 behind HH-974's run, 11 behind CI) and said nothing; the worker
+// read the queue as a dead tool service and reported blocked in the second the run ended.
+describe('a queued run_heavy says it is queued (#597)', () => {
+  it('a call behind another run is in Activity as it queues, in runners_busy while it waits, and report_blocked is refused until it answers', async () => {
+    const { store, engine, log, item } = await setup({ runners: [], jobs: [] });
+    const a = item('Stress A'), b = item('Stress B'), c = item('Stress C');
+    const ra = tools(engine, a).run_heavy(['npm run stress -- long']);
+    const rb = tools(engine, b).run_heavy(['npm run stress -- b']);
+    const rc = tools(engine, c).run_heavy(['npm run stress -- c']);
+    await waitFor(() => log.includes('start npm run stress -- long'));
+    // Said at once, before anything was waited out.
+    expect(activityOf(store, b)).toMatch(new RegExp(`heavy run: queued behind ${a}'s heavy run \\(position 1 in line\\)`));
+    expect(activityOf(store, c)).toMatch(/position 2 in line/);
+    // Another planestro call answers while the run_heavy call is pending, and says where it stands.
+    const busy: string = await tools(engine, b).runners_busy();
+    expect(busy).toMatch(/CI runners for acme\/repo/);
+    expect(busy).toMatch(new RegExp(`${a}: running \`npm run stress -- long\`, .* so far`));
+    expect(busy).toMatch(new RegExp(`${b} \\(yours\\): queued behind ${a}'s heavy run, position 1 of 2 waiting, .* so far`));
+    expect(busy).toMatch(new RegExp(`${c}: queued behind ${a}'s heavy run, position 2 of 2 waiting`));
+    expect(busy).toMatch(/held by planestro, not lost/);
+    // The orchestrator's reading lists the same queue, with nobody's marked.
+    const orch: string = await (engine as any).orchestrator.hooks.runnerStatus();
+    expect(orch).toMatch(new RegExp(`${b}: queued behind ${a}'s heavy run`)); expect(orch).not.toMatch(/yours|not lost/);
+    // A block over the wait is a misread: refused in words, nothing recorded.
+    const refused: string = await tools(engine, b).report_blocked('the planestro tool service is not answering');
+    expect(refused).toMatch(new RegExp(`^Not recorded: your run_heavy call is still held by planestro \\(queued behind ${a}'s heavy run, position 1 of 2 waiting`));
+    expect(store.getItem(b)!.file.frontmatter.blocked).toBeFalsy();
+    expect(activityOf(store, b)).toMatch(/report_blocked refused: its run_heavy call is still held/);
+    // The worker's wrapper does not count the refusal as a block either.
+    const result = {} as TurnResult;
+    const wrapped = workerTools({ phase: 'implement', tools: tools(engine, b) } as unknown as TurnOptions, result).find((t) => t.name === 'report_blocked')!;
+    expect(await wrapped.handler({ reason: 'tools are down' })).toMatch(/^Not recorded/);
+    expect(result.blocked).toBeUndefined();
+    expect(await rb).toMatch(new RegExp(`waited .* for ${a}'s heavy run`));
+    await ra; await rc;
+    // Once it has answered, nothing is held: runners_busy lists no heavy run and a block is taken.
+    expect(await tools(engine, b).runners_busy()).not.toMatch(/Heavy local runs/);
+    expect(await tools(engine, b).report_blocked('the check needs a decision')).toMatch(/^Recorded/);
+    expect(store.getItem(b)!.file.frontmatter.blocked).toBe(true);
+  });
+
+  it('a call waiting for CI says so as the wait starts, and a running one says its command', async () => {
+    const report: RunnerReport = { runners: [{ name: 'mac-mini', online: true, busy: true, labels: MAC }], jobs: [{ runId: 7, status: 'in_progress', labels: MAC, runner: 'mac-mini' }] };
+    const { store, engine, world, log, item } = await setup(report);
+    const id = item('Stress');
+    const run = tools(engine, id).run_heavy(['npm run stress -- 1', 'npm run stress -- long']);
+    await waitFor(() => /waiting for CI/.test(activityOf(store, id)));
+    expect(activityOf(store, id)).toMatch(/heavy run: batch 1\/2: waiting for CI on hh-mac \(run 7 running on mac-mini\)/);
+    expect(await tools(engine, id).runners_busy()).toMatch(new RegExp(`${id} \\(yours\\): batch 1/2: waiting for CI on a runner that shares this machine \\(run 7 running on mac-mini\\), .* so far`));
+    expect(await tools(engine, id).report_blocked('hung')).toMatch(/^Not recorded: .*waiting for CI/);
+    world.runnerReport = { runners: [{ name: 'mac-mini', online: true, busy: false, labels: MAC }], jobs: [] };
+    await waitFor(() => log.includes('start npm run stress -- long'));
+    expect(await tools(engine, id).runners_busy()).toMatch(/batch 2\/2: running `npm run stress -- long`/);
+    expect(await run).toMatch(/waited .* for CI on hh-mac/);
+    expect((activityOf(store, id).match(/heavy run: batch 1\/2: waiting for CI/g) ?? []).length).toBe(1);   // said once per wait
+  });
+
+  it('a turn whose run_heavy is queued is not quiet: the watchdog leaves it alone', async () => {
+    const { store, engine, log, item } = await setup({ runners: [], jobs: [] });
+    const a = item('Stress A'), b = item('Stress B');
+    const turn = { model: 'm', phase: 'implement', startedAt: '', lastOutput: '', abort: new AbortController(), lastOutputAt: Date.now() - 3_600_000 } as any;
+    (engine as any).turns.set(b, turn);
+    store.updateConfig((doc) => { doc.setIn(['concurrency', 'turn_quiet_min'], 1); }, 'config: quiet');
+    const ra = tools(engine, a).run_heavy(['npm run stress -- long']);
+    const rb = tools(engine, b).run_heavy(['npm run stress -- b']);
+    await waitFor(() => log.includes('start npm run stress -- long'));
+    expect(turn.heavy).toBe(1);   // counted from the call, not from the lock
+    (engine as any).scheduler.driveQuietTurns();
+    expect(turn.abort.signal.aborted).toBe(false);
+    (engine as any).turns.delete(b);
+    expect(await rb).toContain('ran npm run stress -- b');
+    await ra;
+    expect(turn.heavy).toBe(0);
+  });
+});
+
 // #583 (HH-941): the orchestrator denied a long export as plain Bash and pointed the worker at run_heavy, which
 // refused it too. The permission wake says what run_heavy would make of the command, from run_heavy's own judgment.
 describe('whether run_heavy would take a command (#583)', () => {

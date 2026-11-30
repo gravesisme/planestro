@@ -36,7 +36,9 @@ can't reach them. A loopback address still isn't private from your browser, thou
 web page you visit can send requests to `localhost`. So every request is checked before
 any route runs, including the WebSocket upgrade:
 
-- the `Host` must be one of this machine's names, which defeats DNS rebinding;
+- the `Host` must be one of this machine's names, which defeats DNS rebinding. Listening on
+  every interface, its addresses are the ones the OS reports now, read again when the
+  machine changes networks; nothing a request says adds a name;
 - an `Origin` must be the page's own: the same name *and port* as the `Host` (or a name
   you declared in `allowed_hosts`, for a proxy in front). A page on another `localhost`
   port, such as a dev server or something a worker just built, is another site;

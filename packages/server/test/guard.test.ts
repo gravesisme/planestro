@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Hono } from 'hono';
-import { allowedHosts, bindHost, hostnameOf, isLanAddress, isLoopbackBind, linkRefusal, requestGuard, sameOrigin } from '../src/guard.ts';
+import { allowedHosts, bindHost, hostnameOf, isLanAddress, isLoopbackBind, linkRefusal, liveHosts, requestGuard, sameOrigin, HOSTS_MAX_AGE_MS, HOSTS_MISS_REREAD_MS, type HostNet } from '../src/guard.ts';
 import { accessReport, listenUrl } from '../src/server.ts';
 import { hostname } from 'node:os';
 
@@ -135,5 +135,94 @@ describe('another port on this machine is another site', () => {
   it('any bind but loopback answers only the local network', () => {
     for (const h of ['127.0.0.1', '127.0.0.2', 'localhost', '::1']) expect(isLoopbackBind(h), h).toBe(true);
     for (const h of ['0.0.0.0', '::', '192.168.1.20', 'studio.local']) expect(isLoopbackBind(h), h).toBe(false);
+  });
+});
+
+describe('the host list follows the machine (#599)', () => {
+  /** A machine whose address and clock a test moves; `reads` counts how often its interfaces were asked for. */
+  function machine(address: string, extra: string[] = []) {
+    const m = { address, name: 'studio.local', extra, declared: undefined as string[] | undefined, reads: 0, t: 1_000_000 };
+    const net: HostNet = {
+      interfaces: () => { m.reads++; return { lo0: [{ address: '127.0.0.1' }], en0: [{ address: m.address }, { address: 'FE80::1' }] }; },
+      hostname: () => m.name,
+    };
+    const a = new Hono();
+    a.use('*', requestGuard(liveHosts('0.0.0.0', () => m.extra, { net, now: () => m.t }), undefined, { declared: () => m.declared ?? m.extra }));
+    a.get('/api/state', (c) => c.json({ ok: true }));
+    a.post('/api/items', (c) => c.json({ ok: true }));
+    const get = async (host: string) => (await a.request('/api/state', at(host))).status;
+    return Object.assign(m, { a, get });
+  }
+
+  it('a server started on one network answers its new address once the interfaces report it, and not before', async () => {
+    const m = machine('192.168.1.20');
+    expect(await m.get('192.168.1.20:4300')).toBe(200);
+    expect(await m.get('studio.local:4300')).toBe(200);
+    expect(await m.get('studio:4300')).toBe(200);
+    expect(await m.get('[fe80::1]:4300')).toBe(200);
+    expect(await m.get('10.0.0.15:4300')).toBe(403);
+    m.address = '10.0.0.15'; m.t += HOSTS_MISS_REREAD_MS;
+    expect(await m.get('10.0.0.15:4300')).toBe(200);
+    // The address it left went with that reading.
+    expect(await m.get('192.168.1.20:4300')).toBe(403);
+    m.address = '192.168.1.20';
+    expect(await m.get('192.168.1.20:4300')).toBe(403);   // inside the bound: not read again yet
+    // An address that still hits is read again once the reading is old, so one the machine has left stops passing.
+    m.t += HOSTS_MAX_AGE_MS;
+    expect(await m.get('10.0.0.15:4300')).toBe(403);
+    expect(await m.get('192.168.1.20:4300')).toBe(200);
+    m.name = 'studio-2.local'; m.t += HOSTS_MISS_REREAD_MS;
+    expect(await m.get('studio-2.local:4300')).toBe(200);
+  });
+
+  it('a Host that is none of this machine\'s is refused after the re-read too, and a burst of them reads the interfaces once', async () => {
+    const m = machine('192.168.1.20');
+    m.t += HOSTS_MISS_REREAD_MS;
+    const before = m.reads;
+    for (let i = 0; i < 200; i++) expect(await m.get(`attacker-${i}.example:4300`)).toBe(403);
+    expect(m.reads - before).toBe(1);
+    // Refused names are compared, never kept: none of them is let in afterwards, re-read or not.
+    m.t += HOSTS_MAX_AGE_MS;
+    expect(await m.get('attacker-0.example:4300')).toBe(403);
+    expect(await m.get('8.8.8.8:4300')).toBe(403);
+    expect(await m.get('192.168.1.20:4300')).toBe(200);
+    // One read per bound, however long the burst runs.
+    const start = m.reads;
+    for (let i = 0; i < 50; i++) { m.t += HOSTS_MISS_REREAD_MS / 10; await m.get('attacker.example:4300'); }
+    expect(m.reads - start).toBe(5);
+    // A clock set back does not stop the reads, and does not unbound them either.
+    m.t -= 3_600_000; m.address = '10.0.0.15';
+    const back = m.reads;
+    expect(await m.get('10.0.0.15:4300')).toBe(200);
+    for (let i = 0; i < 20; i++) await m.get('attacker.example:4300');
+    expect(m.reads - back).toBe(1);
+  });
+
+  it('allowed_hosts as it stands in the local config applies to the next request, as a Host and as an Origin', async () => {
+    const m = machine('192.168.1.20');
+    const post = async (host: string, origin: string) => (await m.a.request('/api/items', at(host, { origin }, 'POST'))).status;
+    expect(await m.get('mac.tailnet.ts.net:4300')).toBe(403);
+    expect(await post('127.0.0.1:4300', 'https://mac.tailnet.ts.net')).toBe(403);
+    const reads = m.reads;
+    m.extra = ['Mac.Tailnet.ts.net'];
+    expect(await m.get('mac.tailnet.ts.net:4300')).toBe(200);
+    expect(await post('127.0.0.1:4300', 'https://mac.tailnet.ts.net')).toBe(200);
+    expect(m.reads).toBe(reads);   // a declared name is no reason to ask the OS anything
+    m.extra = [];
+    expect(await m.get('mac.tailnet.ts.net:4300')).toBe(403);
+    expect(await post('127.0.0.1:4300', 'https://mac.tailnet.ts.net')).toBe(403);
+    // Loopback is never a declared Origin, whenever it is declared.
+    m.declared = ['localhost', '127.0.0.1'];
+    expect(await post('127.0.0.1:4300', 'http://localhost:9999')).toBe(403);
+  });
+
+  it('a specific bind has one name and never asks the OS', async () => {
+    let reads = 0, t = 0;
+    const net: HostNet = { interfaces: () => { reads++; return { en0: [{ address: '10.0.0.15' }] }; }, hostname: () => 'studio.local' };
+    const hosts = liveHosts('192.168.1.20', () => undefined, { net, now: () => t });
+    for (const h of ['192.168.1.20', 'localhost', '127.0.0.1', '::1']) expect(hosts.has(h), h).toBe(true);
+    t += HOSTS_MAX_AGE_MS * 2;
+    for (const h of ['10.0.0.15', 'studio.local', 'attacker.example']) expect(hosts.has(h), h).toBe(false);
+    expect(reads).toBe(0);
   });
 });

@@ -542,7 +542,7 @@ describe('tools from outside: MCP servers per model (f5)', () => {
     await engine.start();
     await waitFor(() => fmOf(store, item.id).status === 'PLAN_READY');
     expect(fmOf(store, item.id).awaiting).toBe('plan_approval');                       // never delegated, whatever the item says
-    expect(prompt).toContain('under a line that starts `MCP budget:`');
+    expect(prompt).toContain('on a line of its own that reads exactly `MCP budget: <n>` (the number on that line; not a heading, not bold, no list marker');   // #600
     await expect(engine.approvePlan(item.id, undefined, 'orchestrator')).rejects.toThrow(/the user's to approve/);
     await engine.approvePlan(item.id, undefined, 'user', { mcpBudget: 3 });
     await waitFor(() => seen.length === 4);
@@ -550,6 +550,41 @@ describe('tools from outside: MCP servers per model (f5)', () => {
     expect(fmOf(store, item.id).mcp_budget).toBe(3);
     expect(activityOf(store, item.id)).toContain('MCP budget approved: 3 calls to sounds');
     expect(activityOf(store, item.id)).toContain("sounds: the item's 3 calls (the budget approved for this item (mcp_budget)) are spent");
+  });
+
+  it("the orchestrator's refused approve_plan carries the budget it named to the approval form, and sets none (#600)", async () => {
+    const PAID = (yml: string) => MCP(yml).replace('mcp: [sounds], mcp_calls_per_item: 2, hold_for_review: true }', 'mcp: [sounds], user_approves_plans: true, hold_for_review: true }');
+    const said: string[] = []; let packet = '';
+    const claude = (world: FakeWorld) => { const inner = new DryRunClaudePort(world); return { runTurn: (o: any) => inner.runTurn(o), async runCustomTurn(o: any): Promise<TurnResult> {
+      if (o.label.includes('plan_review')) {
+        packet = o.prompt;
+        const approve = o.mcpTools.find((t: any) => t.name === 'approve_plan');
+        for (const mcp_budget of [undefined, -1, 1.5, 8, 8]) said.push(String(await approve.handler({ id: 'TP-1', ...(mcp_budget !== undefined ? { mcp_budget } : {}) })));
+      }
+      return { sessionId: 'orch-1', subtype: 'success', isError: false, costUsd: 0, numTurns: 1, text: '' };
+    } }; };
+    const { store, engine } = await setup({ claude, config: PAID });
+    store.updateLocal({ mcp_servers: { sounds: { command: 'uvx' } } } as any);
+    const item = store.createItem({ title: 'Siren', description: 'x', implementer: 'sfx' });
+    store.transition(item.id, 'QUEUED', 'user');
+    await engine.start();
+    await waitFor(() => said.length === 5);
+    // HH-985: the review knew the number and the field was empty. The packet says the form has none, and how to offer one.
+    expect(packet).toMatch(/planestro reads no number on a `MCP budget:` line in this plan[\s\S]*call approve_plan with that number as mcp_budget/);
+    for (const s of said.slice(0, 3)) expect(s).toBe('not permitted: the user approves this plan (add review notes with annotate_item instead)');
+    for (const s of said.slice(3)) expect(s).toBe('not permitted: the user approves this plan (add review notes with annotate_item instead). Your 8 calls to sounds are recorded as a suggestion for their approval form; nothing was approved and no budget was set.');
+    expect(fmOf(store, item.id)).toMatchObject({ status: 'PLAN_READY', awaiting: 'plan_approval', op_data: { mcp_budget_suggested: 8 } });
+    expect(fmOf(store, item.id).mcp_budget).toBeUndefined();
+    expect(activityOf(store, item.id).match(/suggests an MCP budget of 8 calls to sounds: offered in the approval form, yours to set/g)).toHaveLength(1);
+    // It is for the plan awaiting approval: gone once the item leaves PLAN_READY, whichever way, and the approval sets what the user typed.
+    await engine.approvePlan(item.id, undefined, 'user', { mcpBudget: 5 });
+    expect(fmOf(store, item.id).mcp_budget).toBe(5);
+    expect((fmOf(store, item.id).op_data as any).mcp_budget_suggested).toBeUndefined();
+    const shelved = store.createItem({ title: 'Horn', description: 'x', implementer: 'sfx' });
+    store.mutateItem(shelved.id, [{ set: { status: 'PLAN_READY', op_data: { mcp_budget_suggested: 3, kept: 1 } } }], 'engine');
+    expect(fmOf(store, shelved.id).op_data).toEqual({ mcp_budget_suggested: 3, kept: 1 });
+    store.mutateItem(shelved.id, [{ set: { status: 'PLAN_IN_PROGRESS' } }], 'engine');
+    expect(fmOf(store, shelved.id).op_data).toEqual({ kept: 1 });
   });
 
   it('with no approved budget, a paid-tool model makes no call at all', async () => {
