@@ -12,6 +12,7 @@ const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 import { workerTools } from './workerTools.ts';
 import { LONG_RUN_NOTE, PLANESTRO_TOOL_TIMEOUT_MS } from '../heavyRuns.ts';
 import { itemEnv } from './itemEnv.ts';
+import { mcpLost } from '../mcpBudget.ts';
 /**
  * A worker's shell goes back to its worktree after every command (#96): without this a `cd` carries
  * over to the next call, and neither the policy nor the orchestrator can say where a command runs.
@@ -101,6 +102,8 @@ export class LiveClaudePort implements ClaudePort {
     const reports = new ReportWatch((r) => { result.undelivered = r; o.onUndelivered?.(r); });
     const drops = new DropWatch((d) => { result.connectionDrop = d; o.onConnectionDrop?.(d); });
     const ran = new RanWatch(o.onCommandRan);
+    // How each call to the model's own servers ended, for the engine's call cap (#598).
+    const mcpEnded = o.onMcpResult && Object.keys(o.mcpServers ?? {}).length ? [mcpResultHook(o.onMcpResult, (id) => ran.wasRefused(id))] : [];
     // What a worker's tool call gets: planestro's tools and bare-named ones allowed, plans and questions recorded, the rest the engine's to judge.
     const decide = async (toolName: string, input: Record<string, unknown>): Promise<{ behavior: 'allow'; updatedInput: Record<string, unknown> } | { behavior: 'deny'; message: string }> => {
       // planestro's own tools, and a whole tool a rule names bare, are always fine (plan mode routes even allow-listed tools here).
@@ -130,7 +133,7 @@ export class LiveClaudePort implements ClaudePort {
         ...resumed.options,
         // The secret-file deny list (#227) before anything else: allow rules and the CLI's own approvals never reach canUseTool.
         // What ran without a park is counted from the tool calls that ran (#203): the SDK's own approvals never reach canUseTool.
-        hooks: { ...(resumed.options.hooks as object | undefined), PreToolUse: [{ hooks: [secretHook(o.cwd, { dirs: o.secretDirs, env: Object.keys(o.env ?? {}) }, (id) => ran.refused(id)), ran.started()] }], PostToolUse: [{ hooks: [ran.hook(), ...(o.tools.run_heavy && o.phase !== 'plan' ? [longRunHook()] : [])] }], PostToolUseFailure: [{ hooks: [ran.hook()] }] },
+        hooks: { ...(resumed.options.hooks as object | undefined), PreToolUse: [{ hooks: [secretHook(o.cwd, { dirs: o.secretDirs, env: Object.keys(o.env ?? {}) }, (id) => ran.refused(id)), ran.started()] }], PostToolUse: [{ hooks: [ran.hook(), ...mcpEnded, ...(o.tools.run_heavy && o.phase !== 'plan' ? [longRunHook()] : [])] }], PostToolUseFailure: [{ hooks: [ran.hook(), ...mcpEnded] }] },
         // The model's own servers ride along; their tools are not allow-listed, so every call reaches canUseTool and the engine's count.
         mcpServers: { planestro, ...(o.mcpServers ?? {}) } as any, strictMcpConfig: true, settingSources: ['project'],
         allowedTools: allow.rules,
@@ -184,6 +187,29 @@ export function longRunHook(): HookCallback {
   };
 }
 
+/**
+ * How a call to one of the model's own MCP servers ended (#598), for the engine's call cap. The CLI turns a result the
+ * server marked `isError` into a failed tool call (PostToolUseFailure, its text as `error`; read from the 0.3.312 binary,
+ * not exercised live), as it does a timeout or a lost connection: those are told apart by the error (`mcpLost`), and an
+ * interrupted call got no answer either. A call planestro refused never ran and is not reported. What the engine
+ * answers is put beside the result, so the worker reads it with the error.
+ */
+export function mcpResultHook(onResult: NonNullable<TurnOptions['onMcpResult']>, refused: (toolUseId: string) => boolean = () => false): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== 'PostToolUse' && input.hook_event_name !== 'PostToolUseFailure') return { continue: true };
+    if (!input.tool_name.startsWith('mcp__') || input.tool_name.startsWith('mcp__planestro__') || refused(input.tool_use_id)) return { continue: true };
+    const failed = input.hook_event_name === 'PostToolUseFailure';
+    // A result that still carries the server's own error mark counts as its failure, should a CLI ever pass one through as a result.
+    const marked = !failed && (input.tool_response as { isError?: unknown } | null | undefined)?.isError === true;
+    let note: string | undefined;
+    try {
+      note = failed ? onResult({ tool: input.tool_name, ok: false, error: input.error, ...(input.is_interrupt || mcpLost(input.error) ? { lost: true } : {}) })
+        : onResult({ tool: input.tool_name, ok: !marked, ...(marked ? { error: JSON.stringify(input.tool_response).slice(0, 400) } : {}) });
+    } catch { /* a listener's failure is not the turn's */ }
+    return note ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: note } } : { continue: true };
+  };
+}
+
 const RAN_MAX = 300;
 const RAN_COMMAND = 1000;
 
@@ -199,6 +225,7 @@ export class RanWatch {
   /** `onCommand` hears each Bash command that ran, as it ends, with its exit (PostToolUseFailure: non-zero) and wall time (#347). */
   constructor(private readonly onCommand?: (run: { command: string; ok: boolean; ms: number }) => void) {}
   refused(toolUseId: string | undefined): void { if (toolUseId) this.denied.add(toolUseId); }
+  wasRefused(toolUseId: string): boolean { return this.denied.has(toolUseId); }
   /** When each Bash call was let through to run: the hook after the deny list, so a refused one is never timed. */
   started(): HookCallback {
     return async (input) => {

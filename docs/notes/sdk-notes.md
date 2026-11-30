@@ -357,6 +357,15 @@ a live worker) would have matched it.
    planestro server pins `timeout` (24 h) so an `MCP_TOOL_TIMEOUT` in the user's
    environment cannot cut it. Codex app-server dynamic tool calls (codex-cli
    0.154) showed no timeout of their own in the binary's strings.
+21. **An MCP result marked `isError` is a failed tool call (#598).** Read from
+   the CLI binary shipped with SDK 0.3.312, not exercised live: such a result
+   is thrown as `McpToolCallError` ("MCP tool returned error") with the
+   result's text as its message, so it reaches `PostToolUseFailure` (`error`),
+   never `PostToolUse`; a timeout or a closed connection arrives the same way
+   with the protocol's own message (`MCP error -32001: Request timed out`).
+   `mcpResultHook` tells the two apart by that text (`mcpLost`) and answers
+   with `additionalContext`, which `PostToolUseFailureHookSpecificOutput`
+   carries.
 
 ## Engine decisions confirmed by the spike
 

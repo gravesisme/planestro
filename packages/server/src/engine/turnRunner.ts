@@ -14,6 +14,7 @@ import { commandGrant, commandForms, matchesCommandGrant, type CommandGrant } fr
 import { hostNote, keptPathsNote, cwdNote } from './hostNote.ts';
 import { quietTransientFailure, patchRejected, PATCH_REJECTED_RETRY } from './transient.ts';
 import { heavyRedirects } from './heavyRuns.ts';
+import { admitMcpCall, settleMcpCall, mcpCountOf, mcpServerOf } from './mcpBudget.ts';
 import { resolveSecretEnv, redactSecretEnv } from './secretEnv.ts';
 import { MAX_ORCHESTRATOR_DENIALS } from './orchestratorDenials.ts';
 import type { Guards } from './guards.ts';
@@ -471,21 +472,26 @@ export class TurnRunner {
         onUndelivered: (r) => this.recordOutbox(id, r),
         onConnectionDrop: (d) => this.recordDrop(id, d),
         onCommandRan: (r) => this.ctx.recordTestRun(id, cwd, r, 'bash'),
+        // How a call to one of those servers ended (#598): one the server answered with an error is handed back to the cap,
+        // within bounds, and what comes back is said to the worker beside the error so it does not send a batch into it.
+        onMcpResult: (r) => {
+          const server = mcpServerOf(r.tool);
+          if (!server || !mcpServers[server]) return undefined;
+          const cur = this.ctx.store.requireItem(id).file.frontmatter;
+          const settled = settleMcpCall(mcpCountOf(cur.op_data), server, { ...r, ...(r.error !== undefined ? { error: redactSecretEnv(r.error, secretEnv) } : {}) }, mcpCap);
+          if (settled.changed) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: settled.state.calls, mcp_failed: settled.state.failed } } }, ...(settled.activity ? [{ activity: { actor: 'app' as const, text: settled.activity } }] : [])], 'engine');
+          return settled.note;
+        },
         onPermission: async (req) => {
           // The turn is being stopped under a person who took the item over: nothing may park on them or wake anyone.
           if (this.ctx.store.requireItem(id).file.frontmatter.taken_over) return { action: 'deny', message: 'Not allowed: the user has taken this item over and is finishing it by hand. Stop now and end your turn.' };
-          // A call to one of the model's own servers: allowed while the item's call cap holds, counted on the item.
-          const server = /^mcp__([^_]+(?:_[^_]+)*?)__/.exec(req.tool)?.[1];
+          // A call to one of the model's own servers: allowed while the item's call cap holds, counted on the item (a failed one is handed back below, #598).
+          const server = mcpServerOf(req.tool);
           if (server && mcpServers[server]) {
             const cur = this.ctx.store.requireItem(id).file.frontmatter;
-            const calls = { ...((cur.op_data?.mcp_calls as Record<string, number> | undefined) ?? {}) };
-            calls[server] = (calls[server] ?? 0) + 1;
-            if (mcpCap !== undefined && calls[server] > mcpCap) {
-              if (calls[server] === mcpCap + 1) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: calls } } }, { activity: { actor: 'app', text: `${server}: the item's ${mcpCap} calls (${capWhat}) are spent; further calls are refused` } }], 'engine');
-              return { action: 'deny', message: mcpCap === 0 ? `Not allowed: no ${server} budget has been approved for this item. Stop and report_blocked saying how many ${server} calls the work needs; the user sets the budget.` : `Not allowed: this item has used its ${mcpCap} ${server} calls (${capWhat}). Finish with what you have, or report_blocked saying how many more you need.` };
-            }
-            this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: calls } } }], 'engine');
-            return { action: 'allow' };
+            const admit = admitMcpCall(mcpCountOf(cur.op_data), server, mcpCap, capWhat);
+            if (admit.changed) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: admit.state.calls, ...(Object.keys(admit.state.failed).length ? { mcp_failed: admit.state.failed } : {}) } } }, ...(admit.activity ? [{ activity: { actor: 'app' as const, text: admit.activity } }] : [])], 'engine');
+            return admit.deny ? { action: 'deny', message: admit.deny } : { action: 'allow' };
           }
           const why = policy.deny(req);
           if (why) { this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `denied ${req.tool}: ${why}` } }], 'engine'); return { action: 'deny', message: `Not allowed: ${why}` }; }
