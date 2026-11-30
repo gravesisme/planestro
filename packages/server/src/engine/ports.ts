@@ -1,3 +1,4 @@
+import type { McpLogin } from '../mcpOAuth.ts';
 import { basename, matchesGlob } from 'node:path';
 import type { Runner, RateLimitSnapshot, CodexEffort, CodexTier, TokenSplit, CiAttemptTiming, CiJobTiming } from '@planestro/shared';
 /**
@@ -283,6 +284,19 @@ export interface ClaudeTurnExtras {
   fallbackModel?: string;
   /** Servers beyond planestro's own that this session gets, by name, as the SDK takes them. Their tools reach onPermission like any other. */
   mcpServers?: Record<string, McpServerSpec>;
+  /**
+   * The logins of the `mcpServers` that sign in with OAuth (#526), by name. Each server's spec already carries the token
+   * as its `Authorization` header as the turn starts; this is what the port renews it with while the turn runs, in code:
+   * a token about to end is renewed before the call that needs it, and a login that cannot be is said to the worker in words.
+   */
+  mcpLogins?: Record<string, McpLogin>;
+  /**
+   * The engine's judgment of a call to one of `mcpLogins`' servers, before it is made (#526): undefined while the server is
+   * signed in, else what to tell the worker (it was signed out, its login lapsed, its url was edited since the turn began).
+   * A refused call is never made and never counted. `onPermission` asks it too; a port that can stop a call before any
+   * permission rule is read (Claude's PreToolUse hook) asks it there, so no allow rule lets a call through on an ended login.
+   */
+  mcpRefusal?(tool: string): string | undefined;
   /** Recognized aliases of Planestro's operator endpoint, never eligible external tools. */
   operatorHosts?: string[];
   /**

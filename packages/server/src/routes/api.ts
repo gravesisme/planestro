@@ -83,7 +83,7 @@ export function journalLimit(raw: string | undefined): number {
 
 class TooManyFiles extends Error {}
 
-export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBuffer, opts: { projects?: OverviewDeps; hostLoad?: () => HostLoad | undefined } = {}): Hono {
+export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBuffer, opts: { projects?: OverviewDeps; hostLoad?: () => HostLoad | undefined; /** What Test and Import reach MCP servers with (#526); a test's fake. */ mcpFetch?: (url: string | URL, init?: RequestInit) => Promise<Response> } = {}): Hono {
   const api = new Hono();
   /** A change to what runs on this machine, asked from another one: refused before anything is written. */
   const remoteRunRefusal = (c: Context, what: string) => fromThisMachine(c) ? undefined
@@ -501,14 +501,14 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
   });
   // Settings → MCP servers (#237): machine-local, keys write-only (mcpServers.ts).
   api.get('/config/mcp-servers/import', (c) => { try { return c.json({ candidates: importCandidates(store) }); } catch (e) { return fail(c, e); } });
-  api.post('/config/mcp-servers/import', async (c) => { const refused = remoteRunRefusal(c, 'MCP servers'); if (refused) return refused; try { const { local, added } = importMcpServers(store, await c.req.json().catch(() => ({}))); return c.json({ local: publicLocal(local), added }); } catch (e) { return fail(c, e); } });
+  api.post('/config/mcp-servers/import', async (c) => { const refused = remoteRunRefusal(c, 'MCP servers'); if (refused) return refused; try { const { local, added, needs_sign_in } = await importMcpServers(store, await c.req.json().catch(() => ({})), undefined, opts.mcpFetch); return c.json({ local: publicLocal(local), added, needs_sign_in }); } catch (e) { return fail(c, e); } });
   api.put('/config/mcp-servers/:name', async (c) => { const refused = remoteRunRefusal(c, 'MCP servers'); if (refused) return refused; try { return c.json({ local: publicLocal(putMcpServer(store, c.req.param('name'), await c.req.json())) }); } catch (e) { return fail(c, e); } });
   api.delete('/config/mcp-servers/:name', (c) => { try { return c.json({ local: publicLocal(removeMcpServer(store, c.req.param('name'))) }); } catch (e) { return fail(c, e); } });
   api.post('/config/mcp-servers/:name/test', async (c) => {
     const refused = remoteRunRefusal(c, 'testing an MCP server'); if (refused) return refused;
     const spec = store.local.mcp_servers[c.req.param('name')];
     if (!spec) return fail(c, new Error(`no MCP server ${c.req.param('name')} on this machine`));
-    return c.json(await testMcpServer(spec));
+    return c.json(await testMcpServer(spec, undefined, { store, name: c.req.param('name'), fetch: opts.mcpFetch }));
   });
   api.post('/config/categories', async (c) => {
     try {

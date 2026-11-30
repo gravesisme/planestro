@@ -6,6 +6,7 @@ import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import { DRY_RUN_SESSION_PREFIX } from './ports.ts';
 import type { Ports, TurnPhase, TurnResult, TurnTools, McpServerSpec, ResumeQuote, UndeliveredReport, ConnectionDrop, AccountCredentials } from './ports.ts';
 import { operatorMcpUrl } from '../routes/mcp.ts';
+import { isOAuth, loginEnded, mcpLogin, mcpTurnAuth, oauthSecrets, signInNeeded, type McpLogin } from '../mcpOAuth.ts';
 import { listInstances } from '../instances.ts';
 import { makePolicy, allowedByRules, sdkRules, BASE_ALLOWED } from './policy.ts';
 import { permissionGrantRefusal } from './parks.ts';
@@ -366,14 +367,40 @@ export class TurnRunner {
     // Tools from outside (f5): the model row names MCP servers, the machine-local file holds them with
     // their keys. A name with no server on this machine is a stop, not a session without its tools.
     const mcpServers: Record<string, McpServerSpec> = {};
+    const mcpLogins: Record<string, McpLogin> = {};
     for (const name of offeredMcp) {
       const spec = this.ctx.store.local.mcp_servers[name];
       if (!spec || (!spec.command && !spec.url)) { this.ctx.block(id, 'mcp_missing', `${def.label} names the MCP server "${name}", which planestro.local.yml on this machine does not define (mcp_servers.${name} needs a command or a url)`); return undefined; }
       if (spec.enabled === false) { this.ctx.block(id, 'mcp_missing', `${def.label} names the MCP server "${name}", which is turned off on this machine: turn it on in Settings → MCP servers, or take it off the model's mcp list`); return undefined; }
       // Workers never touch planning state (invariant 1): a planestro server's operator endpoint is not a worker's tool (#175).
       if (spec.url && operatorMcpUrl(spec.url, listInstances({ prune: false }).live, this.ctx.store.local.allowed_hosts)) { this.ctx.block(id, 'mcp_missing', `${def.label} names the MCP server "${name}", whose url (${spec.url}) is a planestro server's operator endpoint; workers never get that one: remove it from the model's mcp list`); return undefined; }
+      // A server that signs in (#526): its login is renewed in code now, and one that is gone stops the item here, with
+      // nothing started. No turn waits for a sign-in (invariant 2), and none runs without a server its model names.
+      if (isOAuth(spec)) {
+        const auth = await mcpTurnAuth(this.ctx.store, name, { network: this.ctx.ports.mode === 'live' });
+        // The turn is kept (`pending_turn`): signing in clears the stop and it starts by itself, with what it was to do.
+        if ('needs' in auth) { this.ctx.savePendingTurn(id, intent); this.ctx.block(id, 'mcp_auth', `${name} needs signing in${spec.oauth.tokens || spec.oauth.lapsed ? ' again' : ''}: Settings → MCP servers (${auth.needs}). ${def.label} names it, so no session was started without it.`); return undefined; }
+        mcpServers[name] = { type: 'http', url: spec.url, headers: { ...spec.headers, Authorization: auth.authorization } };
+        mcpLogins[name] = mcpLogin(this.ctx.store, name);
+        continue;
+      }
       mcpServers[name] = spec.url ? { type: 'http', url: spec.url, headers: spec.headers } : { command: spec.command!, args: spec.args, env: spec.env };
     }
+    // A server's login is a key (#526): what a server says back is cut of it before it reaches Activity or the count.
+    const loginSecrets = () => Object.keys(mcpLogins).flatMap((n) => oauthSecrets(this.ctx.store.local.mcp_servers[n]));
+    const noLogin = (text: string) => loginSecrets().reduce((t, v) => t.split(v).join('[login]'), text);
+    // A login that ended under the turn (#526): signed out, refused at renewal, or its server edited. The call is refused
+    // here, before it is made or counted, and said once per server in Activity; the rest of the turn's work stands, and the
+    // next turn stops as mcp_auth up front.
+    const saidEnded = new Set<string>();
+    const mcpRefusal = (tool: string): string | undefined => {
+      const server = mcpServerOf(tool);
+      if (!server || !mcpLogins[server] || mcpLogins[server].authorization()) return undefined;
+      const spec = this.ctx.store.local.mcp_servers[server];
+      const why = !spec ? 'the server was removed' : !isOAuth(spec) ? 'it no longer signs in with OAuth' : signInNeeded(spec) ?? 'it is not signed in';
+      if (!saidEnded.has(server)) { saidEnded.add(server); this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `${server}: its login ended while this turn ran (${why}); its calls are refused and not counted, the turn goes on without it, and the next one stops as mcp_auth until ${server} is signed in` } }], 'engine'); }
+      return loginEnded(server, why);
+    };
     // A person's budget for this item first (#157); a model whose plans are theirs to approve makes no paid call without one.
     const mcpCap = fm.mcp_budget ?? (def.user_approves_plans ? 0 : def.mcp_calls_per_item);
     const capWhat = fm.mcp_budget !== undefined ? 'the budget approved for this item (mcp_budget)' : def.user_approves_plans ? 'no budget approved for this item yet (mcp_budget)' : `mcp_calls_per_item on ${def.label}`;
@@ -465,6 +492,7 @@ export class TurnRunner {
         systemAppend: `${this.ctx.store.renderPrompt(modelCapabilities(def).workerPrompt, item)}\n\n${this.hostNote}${metered ? cwdNote(cwd) : ''}${keptPathsNote(this.ctx.store.config.worktrees.copy_to_checkout, this.ctx.repo)}`,
         ...(pick.sdkFallback ? { fallbackModel: pick.sdkFallback } : {}),
         ...(Object.keys(mcpServers).length ? { mcpServers, operatorHosts: this.ctx.store.local.allowed_hosts } : {}),
+        ...(Object.keys(mcpLogins).length ? { mcpLogins, mcpRefusal } : {}),
         // Scoped rules (…@worktree) are planestro's to judge in onPermission; the SDK's allow-list never sees them.
         allowedTools: sdkRules([...BASE_ALLOWED[phase], ...rules.allow, ...extraAllowed], rules),
         extraDirs: [this.ctx.store.dataDir], maxBudgetUsd: turnCap,
@@ -478,7 +506,7 @@ export class TurnRunner {
           const server = mcpServerOf(r.tool);
           if (!server || !mcpServers[server]) return undefined;
           const cur = this.ctx.store.requireItem(id).file.frontmatter;
-          const settled = settleMcpCall(mcpCountOf(cur.op_data), server, { ...r, ...(r.error !== undefined ? { error: redactSecretEnv(r.error, secretEnv) } : {}) }, mcpCap);
+          const settled = settleMcpCall(mcpCountOf(cur.op_data), server, { ...r, ...(r.error !== undefined ? { error: noLogin(redactSecretEnv(r.error, secretEnv)) } : {}) }, mcpCap);
           if (settled.changed) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: settled.state.calls, mcp_failed: settled.state.failed } } }, ...(settled.activity ? [{ activity: { actor: 'app' as const, text: settled.activity } }] : [])], 'engine');
           return settled.note;
         },
@@ -488,6 +516,8 @@ export class TurnRunner {
           // A call to one of the model's own servers: allowed while the item's call cap holds, counted on the item (a failed one is handed back below, #598).
           const server = mcpServerOf(req.tool);
           if (server && mcpServers[server]) {
+            const ended = mcpRefusal(req.tool);
+            if (ended) return { action: 'deny', message: ended };
             const cur = this.ctx.store.requireItem(id).file.frontmatter;
             const admit = admitMcpCall(mcpCountOf(cur.op_data), server, mcpCap, capWhat);
             if (admit.changed) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: admit.state.calls, ...(Object.keys(admit.state.failed).length ? { mcp_failed: admit.state.failed } : {}) } } }, ...(admit.activity ? [{ activity: { actor: 'app' as const, text: admit.activity } }] : [])], 'engine');

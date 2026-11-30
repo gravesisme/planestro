@@ -46,6 +46,53 @@ name this machine already has is never overwritten. Removing an imported server 
 when you tick it on the model card. All of it is one write to `planestro.local.yml`, which is
 gitignored, so nothing is committed.
 
+**A server that signs in with OAuth** (#526) has no key: you sign in at its provider, and
+planestro holds the login. Add it as an HTTP server with its url and tick **Signs in with OAuth**
+(or import it: an HTTP server with no `Authorization` header that answers an unauthenticated
+request with 401 comes across already marked, because Claude Code and Codex keep such a login in
+their own stores, which planestro does not read). Then **Sign in** on its card, on the machine
+running planestro:
+
+1. planestro asks the server where it signs in (the 401's `WWW-Authenticate`, RFC 9728 and RFC 8414
+   metadata), registers itself there as a client (RFC 7591) and opens the provider's page in a new
+   tab, with PKCE, a one-time `state` and the server's url as the `resource`.
+2. You sign in and approve. The provider sends the tab back to
+   `http://localhost:<port>/oauth/callback` on this machine, planestro trades the code for tokens,
+   and the card reads **signed in**. The link works once, for ten minutes.
+
+The tokens and the registered client are written beside the server under `oauth` in
+`planestro.local.yml`, and are keys like `env` and `headers`: never shown back, logged, journaled
+or put in a prompt. Before each implement or fix turn planestro renews the login with its refresh
+token and hands the session the access token (Claude as the server's `Authorization` header;
+Codex's app-server through planestro's own connection, so the Codex process never holds it), and
+it renews again under a running turn before a call that would outlive the token. **No turn ever
+waits for a sign-in:** when the login is missing, revoked, or refused at renewal, the item stops
+as `mcp_auth` with nothing started. That stop comes straight to you (the orchestrator has no tool
+that signs in), and **Sign in** is all it takes: every item stopped on that server is unblocked and
+the turn that was stopped starts by itself, unless automation is paused (it starts when you resume)
+or its model names another server that is still signed out (the item says which). **Test** says
+*needs sign-in* apart from a server it could not reach.
+
+**Sign out** ends the login's use, not just its display. The tokens are deleted here first, so no
+new turn starts with them; a turn already running has its next call to that server refused, in
+words and uncounted, while the rest of its work goes on (a Claude session also has the server
+taken out of it); and the provider is asked to revoke the login (RFC 7009). The answer says how
+that went, and the card keeps saying it: revoked there, or signed out here only, because the
+provider has no revocation endpoint or could not be reached, in which case the token may stay
+valid at the provider until it expires. Editing the server's url or turning OAuth off drops the
+login the same way (without asking the provider). One login serves every model and account on this machine
+that lists the server; another project's planestro signs in for itself.
+
+A provider that does not register clients by itself needs one made by hand: register an app there
+with the redirect URI `http://localhost:<port>/oauth/callback` (planestro's own port, 4300 unless
+you changed it), then enter its client id (and secret, if it has one) under **The provider gave
+you a client id** on the server's Edit form; an https Client ID Metadata Document url you host
+goes in the same field. The sign-in refuses a provider whose endpoints are not https, whose
+metadata names another issuer, or that does not state PKCE (S256) support. It needs planestro
+listening on loopback or every interface: a server bound to one LAN address has nowhere for the
+provider to come back to. See [SECURITY.md](../SECURITY.md) for why the callback is the one
+cross-site request planestro answers.
+
 **Budget dollars.** Sessions run on your `claude` and `codex` logins, never a model API key, so
 the dollars planestro counts (budgets, an item's cost, a decision card's "+$15 and resume") are
 what the same work would cost at API prices, the SDK's `total_cost_usd`: a yardstick, not a
@@ -493,7 +540,7 @@ Default: **Release notes** and **Notes**.
 | `update.channel` | With `serve --watch`, keep this machine's planestro checkout current (#103). `main-green` moves the checkout the supervisor runs from to the newest `main` commit whose CI passed, runs `npm ci` if the lockfile changed, and restarts between turns like any update. Never your data, never backwards past the data dir's schema, never a checkout with local changes or one ahead of `origin/main` (a development tree). `off` (the default) leaves it alone. The Console shows the running commit and what the last check found. Give each project its own clone (for example `~/.planestro/app/<project>`, started with that as `PLANESTRO_HOME`), not the tree you develop planestro in. |
 | `update.poll_min` | How often, in minutes, `update.channel: main-green` looks for a newer commit (default 15). |
 | `update.min_age_hours` | Take a commit only after its CI has been green this many hours (default 0): a soak time, so one project can trail another. |
-| `mcp_servers` | MCP servers a model row may name in `mcp`, with their keys, e.g. `elevenlabs: { command: uvx, args: [elevenlabs-mcp], env: { ELEVENLABS_API_KEY: … } }` or `meshy: { command: npx, args: [-y, "@meshy-ai/meshy-mcp-server"], env: { MESHY_API_KEY: … } }`. Machine-local and gitignored, like everything in this file, so their keys stay off the planning repo; managed in Settings → Access → MCP servers. `enabled: false` keeps a server but turns it off: a model that lists it stops as `mcp_missing`. `source` is where Settings imported it from (`~/.claude.json`, `~/.codex/config.toml`). A url that is a running planestro's own operator endpoint (`/mcp` on a port `planestro start` recorded) is refused: workers never get it. |
+| `mcp_servers` | MCP servers a model row may name in `mcp`, with their keys, e.g. `elevenlabs: { command: uvx, args: [elevenlabs-mcp], env: { ELEVENLABS_API_KEY: … } }` or `meshy: { command: npx, args: [-y, "@meshy-ai/meshy-mcp-server"], env: { MESHY_API_KEY: … } }`. Machine-local and gitignored, like everything in this file, so their keys stay off the planning repo; managed in Settings → Access → MCP servers. `enabled: false` keeps a server but turns it off: a model that lists it stops as `mcp_missing`. `source` is where Settings imported it from (`~/.claude.json`, `~/.codex/config.toml`). `oauth` on an HTTP server (`suno: { url: https://…/mcp, oauth: {} }`) makes it one that signs in (#526): `client_id` / `client_secret` / `scope` there are yours to set, for a provider that registers no client by itself; `registration` (the client planestro registered), `tokens` (the login) and `lapsed` (why the last one ended) are written by **Sign in** and are not for hand-editing. A model whose server has no usable login stops as `mcp_auth`. A url that is a running planestro's own operator endpoint (`/mcp` on a port `planestro start` recorded) is refused: workers never get it. |
 | `mcp_import_skip` | Imported MCP servers you removed, as `<source>:<name>`, so **Import** does not bring them back. Delete an entry to import that server again. |
 | `lan_access` | `true`: the server listens on every interface (`0.0.0.0`) unless `--host` says otherwise, at every start (`serve`, `serve --watch` restarts, `start`), so a phone on the same Wi-Fi can open planestro. It answers only the local network: loopback, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, Tailscale's `100.64.0.0/10`, `fe80::/10` and `fc00::/7` (IPv4-mapped IPv6 included); any other remote address gets a 403, logged. A device other than this machine must also be paired (`paired_devices`). See [Notify when something needs you](#notify-when-something-needs-you). |
 | `paired_devices` | Devices that may use planestro from another machine (#403), each `paired_devices.id`, `paired_devices.name`, `paired_devices.token_sha256` (the token's sha256, never the token) and `paired_devices.created_at`: written by pairing, never by hand. A request from anywhere but this machine (a loopback peer) must carry a paired device's token: the `planestro_token` cookie the pairing page sets (HttpOnly, SameSite=Strict, 400 days), or `Authorization: Bearer <token>` for an MCP client. Without one the API, `/ws`, `/mcp` and attachments answer 401 and a page load redirects to `/pair`. `planestro pair` (or **Pair a device** in Settings → Access, on this machine only) mints a one-time code good for 10 minutes, with `/pair?code=<code>` links (and a QR code of the first) for the addresses the server is reachable at, none on a loopback bind (the link carries the code, never a token; the page fills it in and waits for Pair); ten wrong codes void every pending one. Only the token's sha256 is stored; **Revoke** removes a device and its next request gets a 401. This machine never needs a token. |

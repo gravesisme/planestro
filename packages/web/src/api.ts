@@ -30,11 +30,14 @@ export type FileNoteOutcome =
 export interface AuditRun { ts: string; slot: string; outcome: 'noted' | 'repeat' | 'nothing_new' | 'skipped' | 'failed'; key?: string; what?: string; note?: string; issues?: number[]; reason?: string; usd?: number; tokens?: number }
 
 /** A change to one MCP server (#237): `env` / `headers` set a value, `null` removes it, '' keeps it. */
-export interface McpServerBody { command?: string | null; args?: string[]; url?: string | null; env?: Record<string, string | null>; headers?: Record<string, string | null>; enabled?: boolean }
+/** `oauth` (#526): on, off, or the client a server that registers none by itself was given (the secret is a key: empty keeps it, null removes it). */
+export interface McpServerBody { command?: string | null; args?: string[]; url?: string | null; env?: Record<string, string | null>; headers?: Record<string, string | null>; enabled?: boolean; oauth?: boolean | { client_id?: string | null; client_secret?: string | null; scope?: string | null } }
+/** Test's three answers (#526): connected, needs sign-in (the server answered, and wants a login), or not reached. */
+export type McpTestResult = { ok: true; tools: string[] } | { ok: false; error: string; needs_sign_in?: true };
 /** A server an import could bring in: names only, never a key's value. */
 /** A minted pairing code (#403): the links a device on the network opens with it filled in, none on a loopback bind; a QR of the first as one SVG path. */
 export interface PairingCode { code: string; expires_at: string; host: string | null; loopback: boolean; links: string[]; qr?: { size: number; path: string } }
-export interface McpImportCandidate { source: string; name: string; kind: 'stdio' | 'http'; command?: string; url?: string; env: string[]; headers: string[]; status: 'new' | 'present' | 'duplicate' | 'removed' | 'unsupported'; note?: string }
+export interface McpImportCandidate { source: string; name: string; kind: 'stdio' | 'http'; command?: string; url?: string; env: string[]; headers: string[]; oauth?: true; status: 'new' | 'present' | 'duplicate' | 'removed' | 'unsupported'; note?: string }
 /** The project's open GitHub issues, for Import issues (#231): each with the item already imported from it. */
 export interface ImportableIssues { repo: string; label?: string; issues: { number: number; title: string; url: string; labels: string[]; item?: string }[] }
 export interface ImportIssuesResult { repo: string; imported: { issue: number; item: string; title: string }[]; skipped: { issue: number; reason: string; item?: string }[] }
@@ -195,9 +198,13 @@ export const api = {
   testNotification: (event: 'on_merge' | 'on_usage_pause' | 'on_needs_you') => req<{ code: number; output: string }>('POST', '/api/config/notifications/test', { event }),
   putMcpServer: (name: string, body: McpServerBody) => req<{ local: LocalConfig }>('PUT', `/api/config/mcp-servers/${encodeURIComponent(name)}`, body),
   removeMcpServer: (name: string) => req<{ local: LocalConfig }>('DELETE', `/api/config/mcp-servers/${encodeURIComponent(name)}`),
-  testMcpServer: (name: string) => req<{ ok: true; tools: string[] } | { ok: false; error: string }>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/test`),
+  testMcpServer: (name: string) => req<McpTestResult>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/test`),
+  /** Start an OAuth sign-in (#526, this machine only): the provider's page to open; it sends the browser back to planestro. */
+  signInMcpServer: (name: string) => req<{ url: string; expires_at: string }>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/sign-in`),
+  /** Sign out (#526): the login is deleted here at once; `said` tells whether the provider revoked it too. */
+  signOutMcpServer: (name: string) => req<{ local: LocalConfig; revoked: 'yes' | 'no_endpoint' | 'failed'; said: string }>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/sign-out`),
   mcpImportCandidates: () => req<{ candidates: McpImportCandidate[] }>('GET', '/api/config/mcp-servers/import'),
-  importMcpServers: (pick?: string[]) => req<{ local: LocalConfig; added: string[] }>('POST', '/api/config/mcp-servers/import', { pick }),
+  importMcpServers: (pick?: string[]) => req<{ local: LocalConfig; added: string[]; needs_sign_in: string[] }>('POST', '/api/config/mcp-servers/import', { pick }),
   pairingCode: () => req<PairingCode>('POST', '/api/pairing/code'),
   revokeDevice: (id: string) => req<{ devices: { id: string; name: string; created_at: string }[] }>('DELETE', `/api/pairing/devices/${encodeURIComponent(id)}`),
   markModelUnavailable: (id: string, until: string, reason?: string) => req<{ local: LocalConfig }>('PUT', `/api/models/${encodeURIComponent(id)}/unavailable`, { until, reason }),

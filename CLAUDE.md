@@ -381,6 +381,20 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
 - A paid implementer's plan states its calls on a line `MCP budget: <n>` (`mcpBudgetOf`: a heading, bullet, numbered step or bold reads too, a list's `1.` under it never, #600).
   The approval form offers `mcp_budget`, else that line, else `op_data.mcp_budget_suggested`: the number the orchestrator's refused `approve_plan` (`mcp_budget`) named,
   kept only while PLAN_READY (`DataStore.mutateItem` drops it), never a budget; only the user's approval sets one (#157).
+- An HTTP MCP server may sign in with OAuth (#526, `mcpOAuth.ts`, on the MCP SDK's `client/auth.js` helpers): `oauth` beside the server in planestro.local.yml
+  holds what the user set (`client_id`, `client_secret`, `scope`), the client planestro registered (bound to its issuer and redirect) and the login (bound to the
+  url); all keys, `(set)` in `publicLocal`, never logged, journaled or prompted with. Sign-in is the user's, from this machine only (`McpSignIns`, in memory):
+  discovery from the 401 (RFC 9728 / 8414), https endpoints only, issuer and PKCE (S256) checked, `state`, `resource`, and a callback at `OAUTH_CALLBACK_PATH`,
+  the guard's one cross-site exception (`oauthCallbackNavigation`: that GET as a top-level navigation; single-use `state`, ten minutes, `iss` checked).
+  No turn waits on a sign-in: `mcpTurnAuth` renews the login in code as an implement or fix turn starts and a login that is missing or refused blocks `mcp_auth`
+  (never triaged: no tool signs in), its turn kept in `pending_turn`, never a session without the server. A finished sign-in is the evidence: `Engine.mcpSignedIn`
+  unblocks every item stopped on that server, but for one whose model names another that is still signed out (a new `BLOCKED (mcp_auth)` line says which). Claude gets the token as the server's `Authorization` header and a renewed one before the
+  call that needs it (`loginKeeper` → `setMcpServers`); the app-server bridge sends it itself (`McpLogin.fetch`, renewing on a 401). One renewal per server at a
+  time; a refused one ends the login (`lapsed`), an unreachable authorization server does not. `agent_sessions.mcp` holds names, so a renewed token moves nothing.
+  Sign-out deletes the login first, then asks the provider to revoke it (RFC 7009, best effort, the outcome said and kept in `lapsed`). A call on a login that
+  ended under a turn (signed out, lapsed, the server edited) is refused by the engine before it is made or counted (`mcpRefusal`: `onPermission`, and Claude's
+  PreToolUse `endedLoginHook`, so no allow rule passes it), said once in Activity; the turn goes on, and `loginKeeper` takes the server out of a Claude session.
+  Test answers `needs_sign_in` apart from unreachable; Import asks a header-less HTTP server once and marks one that answers 401.
 - Schema changes go through `packages/server/src/migrations` and bump
   `SCHEMA_VERSION`; a newer data dir opens read-only.
 - `planestro sample` (`packages/server/src/sample.ts`) is the no-credentials demo

@@ -43,6 +43,14 @@
   check. One check per diff (a rebase alone is not a new one); its cost is its own line on the Usage page and in the
   item's Efficiency panel. `evaluator.wake_on_problem` (off) wakes the orchestrator once for a `problem` finding.
   The data dir's schema is now 10: a review flag may name no file and says who raised it.
+- Worker MCP servers that sign in with OAuth (#526), such as Suno's: tick **Signs in with OAuth** on an HTTP server and
+  **Sign in** on its card, on the machine running planestro. planestro finds the authorization server, registers itself
+  (or uses a client id you enter), and keeps the login in `planestro.local.yml`, never shown back; it renews it before
+  each turn and under a running one, for Claude and Codex app-server workers alike. A login that is missing or over
+  stops the item as `mcp_auth` instead of starting a session without the server; that stop comes straight to you, and
+  signing in unblocks the items it stopped. **Sign out** deletes the login, refuses a running turn's next call to the
+  server and revokes the login at the provider, saying so when the provider cannot. **Test** says *needs sign-in* apart
+  from *not reached*, and **Import** brings a server that asks for a login across as one to sign in.
 - An item submitted too early can go back to Not yet submitted after work has started and before its pull request exists
   (#584): the board's **Move to BACKLOG**, the operator MCP's `move_item` and the orchestrator's new `return_to_backlog`
   stop its turn, drop its hold and block, keep its plan in Notes and leave its worktree and branch in place; with a pull

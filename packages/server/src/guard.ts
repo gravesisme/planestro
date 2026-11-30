@@ -67,7 +67,7 @@ function remoteAddress(c: Context): string | undefined {
  * Binding to 127.0.0.1 keeps other machines out, not other websites: any page the user visits can
  * send requests to localhost, and a DNS-rebinding page can read the answers. The UI talks to its
  * own server, so everything else is refused: a Host that is not one of this machine's names, a
- * cross-site Sec-Fetch-Site, an Origin from somewhere else. This is not authentication — anyone who
+ * cross-site Sec-Fetch-Site (but for the OAuth callback's navigation, `oauthCallbackNavigation`), an Origin from somewhere else. This is not authentication — anyone who
  * can reach the port as this machine can still use it (see SECURITY.md).
  */
 export function allowedHosts(bindHost: string, extra: readonly string[] = [], net: HostNet = OS_NET): Set<string> {
@@ -138,6 +138,21 @@ export function sameOrigin(origin: string, host: string): boolean {
   return hostnameOf(u.host) === hostnameOf(host) && port(u.host, def) === port(host.trim().toLowerCase(), def);
 }
 
+/** Where an OAuth provider sends the browser back after a worker MCP server's sign-in (#526): `mcpOAuth.ts` answers it. */
+export const OAUTH_CALLBACK_PATH = '/oauth/callback';
+
+/**
+ * The one cross-site request the guard lets in (#526): the browser coming back from an OAuth provider's site. It is a
+ * GET of exactly `OAUTH_CALLBACK_PATH`, as a top-level navigation (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`:
+ * never a fetch, an image, a script or a frame, so the page that sent it cannot read the answer), and the Host and Origin
+ * checks still apply to it. Nothing rides on the request but `code` and `state`: the route does nothing unless `state`
+ * is the unguessable, single-use, ten-minute value of a sign-in this machine's user started (held in memory), so a page
+ * that sends the browser here on its own gets a static refusal and changes nothing.
+ */
+export function oauthCallbackNavigation(c: Context): boolean {
+  return c.req.method === 'GET' && c.req.path === OAUTH_CALLBACK_PATH && c.req.header('sec-fetch-mode') === 'navigate' && c.req.header('sec-fetch-dest') === 'document';
+}
+
 /** `lanOnly` (with `lan_access`, #255): also refuse a peer outside the local network, and one whose address is unknown. */
 export function requestGuard(hosts: HostList, log?: (level: 'warn', msg: string) => void, o: { lanOnly?: boolean; declared?: readonly string[] | (() => readonly string[] | undefined) } = {}): MiddlewareHandler {
   // A name the user put in allowed_hosts is trusted as an Origin on any port (a proxy in front may rewrite Host); loopback never is.
@@ -153,7 +168,7 @@ export function requestGuard(hosts: HostList, log?: (level: 'warn', msg: string)
     if (!host || !hosts.has(hostnameOf(host))) return refuse(`unexpected Host ${host ?? '(none)'}; add it to allowed_hosts in planestro.local.yml if it is this machine`);
     const site = c.req.header('sec-fetch-site');
     const safe = c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS';
-    if (site === 'cross-site') return refuse('cross-site request');
+    if (site === 'cross-site' && !oauthCallbackNavigation(c)) return refuse('cross-site request');
     // Another port on this machine is "same-site" to the browser: a dev server or a page a worker just built.
     if (site === 'same-site' && !safe) return refuse('request from another site on this machine');
     const origin = c.req.header('origin');

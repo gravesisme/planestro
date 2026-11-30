@@ -707,6 +707,32 @@ export const AccountDef = z.object({
 });
 export type AccountDef = z.infer<typeof AccountDef>;
 
+/**
+ * An HTTP MCP server's OAuth sign-in (#526), beside the server in planestro.local.yml (machine-local, gitignored, 0600).
+ * `client_id` / `client_secret` / `scope` are what the user entered for a server that registers no client by itself
+ * (a pre-registered app, or an https Client ID Metadata Document url); `registration` is the client planestro registered
+ * (RFC 7591), bound to the authorization server that issued it; `tokens` is the login, bound to the url it was made for.
+ * Every secret here is a key like `env` and `headers`: `publicLocal` shows only that it is set, and nothing logs,
+ * journals or prompts with one. Only `client_id`, `client_secret` and `scope` are set from Settings; the rest is
+ * written by the sign-in (`mcpOAuth.ts`).
+ */
+export const McpOAuth = z.object({
+  client_id: z.string().min(1).optional(),
+  client_secret: z.string().min(1).optional(),
+  scope: z.string().min(1).optional(),
+  registration: z.object({ issuer: z.string(), client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), registered_at: z.string() }).optional(),
+  tokens: z.object({
+    access_token: z.string(), refresh_token: z.string().optional(),
+    /** When the access token ends; unset when the server did not say. */
+    expires_at: z.string().optional(), obtained_at: z.string(), scope: z.string().optional(),
+    /** The authorization server that issued them, the client they were issued to, the resource they were asked for, and the server url they are sent to: never to another. */
+    issuer: z.string(), client_id: z.string(), resource: z.string(), url: z.string(),
+  }).optional(),
+  /** Why the last login ended (a refused refresh, a 401 on a fresh token), in words; cleared by the next sign-in. Never a secret. */
+  lapsed: z.string().optional(),
+});
+export type McpOAuth = z.infer<typeof McpOAuth>;
+
 export const LocalConfig = z.object({
   code_repo_path: z.string().optional(),
   /** This machine's own allow / deny rules for this project, merged after the machine policy and the project's (#229). */
@@ -729,7 +755,7 @@ export const LocalConfig = z.object({
     token_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     created_at: z.string(),
   })).optional(),
-  /** MCP servers a model row may name in `mcp`, with their keys: this file is machine-local and gitignored. A stdio server (`command`, `args`, `env`) or an HTTP one (`url`, `headers`). */
+  /** MCP servers a model row may name in `mcp`, with their keys: this file is machine-local and gitignored. A stdio server (`command`, `args`, `env`) or an HTTP one (`url`, `headers`, or `oauth` for one that signs in, #526). */
   mcp_servers: z.record(z.string(), z.object({
     command: z.string().optional(), args: z.array(z.string()).default([]), env: z.record(z.string(), z.string()).default({}),
     url: z.string().optional(), headers: z.record(z.string(), z.string()).default({}),
@@ -737,6 +763,8 @@ export const LocalConfig = z.object({
     enabled: z.boolean().optional(),
     /** Where Settings imported it from (`~/.claude.json`, `~/.codex/config.toml`); unset for one added here or by hand. */
     source: z.string().optional(),
+    /** An HTTP server that signs in with OAuth (#526): its presence says so. See `McpOAuth`. */
+    oauth: McpOAuth.optional(),
   })).default({}),
   /** Imported MCP servers removed here, as `<source>:<name>`, so an import does not bring them back (#237). */
   mcp_import_skip: z.array(z.string()).optional(),

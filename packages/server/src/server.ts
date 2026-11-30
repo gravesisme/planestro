@@ -21,6 +21,8 @@ import { TOOL_VERSION } from './config.ts';
 import { allowedHosts, bindHost, isLoopbackBind, linkRefusal, liveHosts, requestGuard } from './guard.ts';
 import { PortInUseError } from './exitCodes.ts';
 import { Pairing, pairingGuard, pairingRoutes } from './pairing.ts';
+import { McpSignIns, mcpOAuthRoutes } from './mcpOAuth.ts';
+import { publicLocal } from './routes/views.ts';
 import type { HandedPort } from './portHandoff.ts';
 
 export interface ServeOptions { dataDir: string; port?: number; host?: string; mock?: boolean; engineFactory?: (store: DataStore, emit: (e: ServerEvent) => void) => Engine; log?: (level: string, msg: string) => void;
@@ -96,6 +98,8 @@ export async function startServer(o: ServeOptions) {
   const pairing = new Pairing(store);
   app.use('*', pairingGuard(pairing, (l, m) => log(l, m)));
   pairingRoutes(app, pairing, { host, port });
+  // Worker MCP servers that sign in with OAuth (#526): Settings starts one, the provider sends the browser back here.
+  mcpOAuthRoutes(app, store, new McpSignIns(store), { host, port }, publicLocal, { onSignedIn: (name) => engine.mcpSignedIn?.(name) });
   // The API's JSON only (the state payload runs to megabytes, too slow for a phone on slow Wi-Fi); never /ws or /mcp's streams.
   app.use('/api/*', compress({ contentTypeFilter: /^application\/json/ }));
   app.route('/api', apiRoutes(store, engine, consoles));

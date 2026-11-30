@@ -43,13 +43,42 @@ any route runs, including the WebSocket upgrade:
   you declared in `allowed_hosts`, for a proxy in front). A page on another `localhost`
   port, such as a dev server or something a worker just built, is another site;
 - a request marked `Sec-Fetch-Site: cross-site` is refused, and so is a `same-site` one
-  that changes anything;
+  that changes anything. There is one exception, for signing an MCP server in with OAuth
+  (below): a `GET` of exactly `/oauth/callback` that is a top-level navigation;
 - a write with a form or `text/plain` body, which browsers send without a CORS preflight,
   is refused. The UI only sends JSON and file uploads.
 
 The UI's page also sends a Content-Security-Policy that loads scripts, images and
 connections from planestro alone. Text a model wrote is shown as markdown, and a picture
 in it pointing anywhere else is shown as a link, never fetched.
+
+**The OAuth callback.** A worker MCP server can sign in with OAuth (Settings → Access →
+MCP servers → Sign in, #526), and the provider finishes that by sending your browser back
+to `http://localhost:<port>/oauth/callback`. That arrival is a cross-site request by
+definition, so it is the one the check above lets through, as narrowly as it can be told
+apart: the method is `GET`, the path is exactly that one, and the browser marks it a
+top-level navigation (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`), which no
+script, image, form post or frame on another site can produce and whose answer the sending
+page cannot read. The `Host` and `Origin` checks still apply to it. The route then does
+one thing: it looks up `state`, a random 256-bit value planestro made when *you* pressed
+Sign in on this machine, held only in memory, good once and for ten minutes. Without a
+matching `state` it changes nothing and answers a static page, so a site that sends your
+browser there with its own code signs nothing in. With one, it checks the `iss` the
+provider sent (RFC 9207), trades the code with the PKCE verifier that never left
+planestro, and stores the tokens. The page it answers carries nothing from the request.
+A sign-in is started and finished only from this machine, never from a paired device.
+Signing out is allowed from a paired device too, since it only takes access away: the
+tokens are deleted here first, a running turn's next call to that server is refused by
+planestro itself, and the provider is asked to revoke the refresh and access tokens
+(RFC 7009). When the provider has no revocation endpoint or does not answer, planestro
+says so on the server's card: the token it no longer holds or uses may still be valid there
+until it expires.
+
+planestro makes the sign-in's requests itself, to addresses the server's own metadata
+names. They must be `https` (loopback `http` only for a server that is itself on loopback)
+and redirects are not followed, so a server you added cannot point planestro's requests at
+a service on this machine or your network. A provider that does not state PKCE (S256)
+support, or whose metadata names a different issuer than the one asked, is refused.
 
 What's left is everything that reaches the port *as this machine*: other processes and
 other user accounts on it. **`--host 0.0.0.0` or `lan_access` moves the boundary
@@ -148,8 +177,8 @@ project code, like its tests: a worker that can edit them could already change w
 (a fresh fetch, the PR reported merged, the tip an ancestor of the base). Ambiguity blocks
 the item instead of deleting anything.
 
-**Machine-local files.** `planestro.local.yml` (MCP server keys, accounts, machine
-settings) and runtime files are excluded from automatic commits, and `planestro.local.yml`
+**Machine-local files.** `planestro.local.yml` (MCP server keys and OAuth logins,
+accounts, machine settings) and runtime files are excluded from automatic commits, and `planestro.local.yml`
 is written with owner-only permissions where supported. Initialization preserves custom
 ignore rules while adding the private exclusions. planestro refuses startup or automatic
 commits when machine-local settings or runtime files are tracked, and refuses pushes
@@ -159,7 +188,11 @@ Everything else in the data dir (items, plans, prompts, questions, attachments) 
 to its git repository and pushed to its remote if it has one. Keep that remote private, and
 don't paste secrets into items. The journal stays on this machine: it is ignored by git, and
 token-shaped strings (GitHub, Anthropic/OpenAI, Slack, AWS keys, bearer headers) are redacted
-before a line is written. Nothing is sent anywhere you did not configure: see
+before a line is written. An MCP server's OAuth login (access and refresh tokens, the
+registered client) is kept in plain text in `planestro.local.yml`, like the API keys beside
+it: anyone who can read that file as you can use the login until you sign out (which
+revokes it at a provider that supports revocation). It is never returned by the API, shown in Settings, logged, journaled or put in a
+prompt, and that file is on the list workers may not read. Nothing is sent anywhere you did not configure: see
 [What planestro sends](docs/what-planestro-sends.md).
 
 **Attachments.** Managed attachments are restricted to real files in a known item's
