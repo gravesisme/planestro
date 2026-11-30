@@ -198,7 +198,7 @@ describe('the operator MCP endpoint (#175, step 2)', () => {
       await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
       const ready = (title: string, implementer?: string) => {
         const it = srv.store.createItem({ title, description: 'd' });
-        srv.store.mutateItem(it.id, [{ set: { status: 'PLAN_READY', ...(implementer ? { implementer } : {}) } }, { section: 'Plan', body: 'Make the takes.\n\nMCP budget: 40' }], 'engine');
+        srv.store.mutateItem(it.id, [{ set: { status: 'PLAN_READY', ...(implementer ? { implementer } : {}) } }, { section: 'Plan', body: title === 'Rift ambience' ? 'Make the takes.\n\n## MCP budget: 40 calls in all' : 'Make the takes.\n\nMCP budget: 40' }], 'engine');   // a heading reads too (#600)
         return it.id;
       };
       // HH-727: "including the 40-call ElevenLabs budget" in the notes set nothing, and the worker's first call was refused.

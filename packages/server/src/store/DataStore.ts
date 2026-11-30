@@ -434,6 +434,8 @@ export class DataStore {
     }
     // A hold's reason lasts as long as the hold, whoever lifts it (a release, the orchestrator, an edit): #97.
     if (!file.frontmatter.skip_merge) { delete file.frontmatter.hold_reason; delete file.frontmatter.hold_waits_on; }
+    // A budget the orchestrator suggested is for the plan awaiting approval, however the item leaves that (approved, sent back, shelved): #600.
+    if (file.frontmatter.status !== 'PLAN_READY' && file.frontmatter.op_data?.mcp_budget_suggested !== undefined) { const { mcp_budget_suggested: _past, ...rest } = file.frontmatter.op_data; file.frontmatter.op_data = rest; }
     file.frontmatter.updated_at = now;
     const stored = this.writeItem(file);
     this.journal.append({ type: 'item.updated', item: id, actor, data: { ops: ops.map(opName), from: before, to: stored.file.frontmatter.status } });

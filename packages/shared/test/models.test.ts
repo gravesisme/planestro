@@ -118,4 +118,27 @@ describe("a plan's MCP budget line (#157)", () => {
     expect(mcpBudgetOf('- **MCP budget:** 6 calls')).toBe(6);
     expect(mcpBudgetOf('No budget stated.')).toBeUndefined();
   });
+
+  it('reads it under a heading, a numbered step or a quote, and never takes a number from another line (#600)', async () => {
+    const { mcpBudgetOf, mcpBudgetOffered } = await import('../src/models.ts');
+    expect(mcpBudgetOf('## MCP budget: 8 ElevenLabs calls in all')).toBe(8);
+    expect(mcpBudgetOf('# Plan\n\n### **MCP budget:** 8\n\nFour takes, twice.')).toBe(8);
+    expect(mcpBudgetOf('1. MCP budget: 8')).toBe(8);
+    expect(mcpBudgetOf('2) __MCP budget__: 8.')).toBe(8);
+    expect(mcpBudgetOf('> MCP budget: 8')).toBe(8);
+    // every form read before #600
+    for (const [text, n] of [['MCP budget: 12', 12], ['  mcp budget 3', 3], ['* MCP budget: 4', 4], ['**MCP budget**: 5', 5], ['**MCP budget:** **6**', 6], ['-MCP budget:7', 7], ['MCP budget:\n\n9 calls: three sounds, three tries', 9], ['MCP budget:\r\n**10** calls', 10]] as const) expect(mcpBudgetOf(text), text).toBe(n);
+    // the words without a number of their own: nothing is taken from the steps, a heading or the prose around them
+    expect(mcpBudgetOf('## MCP budget\n\n1. Generate four takes\n2. Pick one')).toBeUndefined();
+    expect(mcpBudgetOf('MCP budget: see below\n\n8 calls')).toBeUndefined();
+    expect(mcpBudgetOf('## MCP budget\n\n## Step 2')).toBeUndefined();
+    expect(mcpBudgetOf('The MCP budget: 8 calls')).toBeUndefined();
+    expect(mcpBudgetOf('## Steps\n\n3. Stay inside the MCP budget: 2 retries each')).toBeUndefined();
+    expect(mcpBudgetOf('## MCP budget\n\n8 ElevenLabs calls in all')).toBe(8);
+    // what the approval offers: the plan's line first, else what the orchestrator named
+    expect(mcpBudgetOffered('## MCP budget: 8 calls', { mcp_budget_suggested: 6 })).toEqual({ calls: 8, from: 'plan' });
+    expect(mcpBudgetOffered('Eight calls in all.', { mcp_budget_suggested: 6 })).toEqual({ calls: 6, from: 'orchestrator' });
+    expect(mcpBudgetOffered('Eight calls in all.', { mcp_budget_suggested: '6' })).toBeUndefined();
+    expect(mcpBudgetOffered('Eight calls in all.')).toBeUndefined();
+  });
 });
