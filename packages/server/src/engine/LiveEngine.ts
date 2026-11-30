@@ -19,6 +19,7 @@ import { HeavyLock, ciOnSharedHost, heavyVerdict, heavyRejection, took, type Hea
 import type { ReviewImage, ReviewDiff, UndoTurnPreview } from './Engine.ts';
 import { ReviewUndo } from './reviewUndo.ts';
 import { WorkerTools, ATTACH_PER_CALL } from './workerTools.ts';
+import { heavyQueueText, heavyBlockRefusal, type HeavyCall } from './heavyRuns.ts';
 import { Guards, USAGE_RESUME_GRACE_MS } from './guards.ts';
 import { CleanupReconcile } from './cleanupReconcile.ts';
 import { Epics } from './epics.ts';
@@ -457,7 +458,7 @@ export class LiveEngine implements Engine {
       resumeAfter: (id, items, message, prs, baseSynced) => this.resumeAfter(id, items, message, 'orchestrator', prs ?? [], { baseSynced: baseSynced === true }),
       finishFromWorktree: (id) => this.finishFromWorktree(id, 'orchestrator'),
       ciWorkflow: this.ciWorkflow,
-      runnerStatus: () => this.runnerStatus(),
+      runnerStatus: () => this.runnersAndHeavy(),
       askUserDecision: (id, input) => this.triage.askUserDecision(id, input),
       withdrawDecision: (id, reason) => this.triage.withdrawDecision(id, reason),
       triageEnded: (id) => this.triage.endTriage(id, 'the orchestrator looked at it without resolving it'),
@@ -1459,6 +1460,12 @@ export class LiveEngine implements Engine {
       return r ? this.ciWatch.runnersSaid(r) : 'not available: this planestro cannot read runners';
     } catch (e) { return `not available: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`; }
   }
+  /** The same, with the heavy local runs planestro holds beside the runners (#597): a queued run_heavy is told from a hung one here; `me`'s are marked. */
+  async runnersAndHeavy(me?: string): Promise<string> {
+    const said = await this.runnerStatus();
+    const q = heavyQueueText([...this.heavyCalls], Date.now(), me);
+    return q ? `${said}\n\n${q}` : said;
+  }
 
   // ---- cleanup and reconcile (#404, seam 4): cleanup, the reconciler and every move-aside live in cleanupReconcile.ts ----
   /** Cross-check persisted state against the world, one pass at a time (CleanupReconcile.reconcile). */
@@ -1688,6 +1695,13 @@ export class LiveEngine implements Engine {
           s.mutateItem(id, [{ activity: { actor: 'app', text: `report_blocked refused: ${unread} message${unread === 1 ? '' : 's'} from the user ${unread === 1 ? 'is' : 'are'} waiting for the session` } }], 'engine');
           return `Not recorded: the user wrote to you while you worked (${unread} message${unread === 1 ? '' : 's'}), and planestro does not block over a message you have not read. End your turn now without reporting blocked: ${unread === 1 ? 'it reaches' : 'they reach'} you as your next message. If you are still blocked after reading ${unread === 1 ? 'it' : 'them'}, call report_blocked then.`;
         }
+        // A block filed while the worker's own run_heavy is queued or running is a misread of the wait (#597, HH-975):
+        // refused in words with where the call stands. The call's answer comes; a block after it is taken.
+        const heavy = heavyBlockRefusal([...this.heavyCalls], id, Date.now());
+        if (heavy) {
+          s.mutateItem(id, [{ activity: { actor: 'app', text: heavy.activity } }], 'engine');
+          return heavy.said;
+        }
         if (parts !== undefined) this.recordParts(id, parts);
         const cur = s.requireItem(id).file.frontmatter;
         // A retry of a block that did land (#167): no second block, triage or wake.
@@ -1699,7 +1713,7 @@ export class LiveEngine implements Engine {
       hand_off: async (to, paths, note) => this.handOff(id, to, paths, note, 'worker'),
       request_audition: async (audition) => this.workerTools.requestAudition(id, audition),
       get_item: async () => serializeItemFile(s.requireItem(id).file),
-      runners_busy: async () => this.runnerStatus(),
+      runners_busy: async () => this.runnersAndHeavy(id),
       // Offered always (#502): the one way a worker holds a run past the CLI's 10-minute foreground cap; `enabled` adds the turn-taking.
       run_heavy: async (commands: string[]) => this.runHeavy(id, commands),
     };
@@ -1707,6 +1721,8 @@ export class LiveEngine implements Engine {
 
   // ---- heavy local runs (#218) ----
   private readonly heavyLock = new HeavyLock();
+  /** The run_heavy calls in flight, in call order (#597): what runners_busy and a refused report_blocked say of a queued one. In memory. */
+  private readonly heavyCalls = new Set<HeavyCall>();
   /** The daily efficiency audit in flight (#348): one at a time, off the tick. */
   private auditing?: Promise<unknown>;
   private auditAbort?: AbortController;
@@ -1784,13 +1800,22 @@ export class LiveEngine implements Engine {
     const say = (text: string) => this.store.mutateItem(id, [{ activity: { actor: 'app', text: `heavy run: ${text}` } }], 'engine');
     const out: string[] = [];
     const t0 = Date.now();
-    const holder = cfg.enabled ? this.heavyLock.holder : undefined;
-    const release = cfg.enabled ? await this.heavyLock.acquire(id, signal) : () => {};
-    if (!release) return 'Stopped: this turn was stopped while waiting for the heavy-run lock. Nothing was run.';
-    // A run says nothing while it runs: the quiet-turn watchdog leaves the turn alone until it answers (#502).
+    // Where the call stands, for as long as planestro holds it (#597); a state it is already in keeps its start.
+    const call: HeavyCall = { id, since: t0, state: 'running', stateSince: t0 };
+    const at = (state: HeavyCall['state'], what?: string, label = '') => { if (call.state !== state) call.stateSince = Date.now(); Object.assign(call, { state, what, label }); };
+    // A call says nothing while planestro holds it, queued or running: the quiet-turn watchdog leaves the turn alone
+    // until it answers (#502; from the call, not from the lock: a turn queued behind a long run was "quiet", #597).
     const turn = this.turns.get(id);
     if (turn) turn.heavy = (turn.heavy ?? 0) + 1;
+    const holder = cfg.enabled ? this.heavyLock.holder : undefined;
+    this.heavyCalls.add(call);
+    let release: (() => void) | undefined;
     try {
+      // Said as it queues, not only once it has waited (#597): the item shows a queue, never forty silent minutes.
+      if (holder !== undefined) { at('queued', holder); say(`queued behind ${holder}'s heavy run (position ${[...this.heavyCalls].filter((c) => c.state === 'queued').length} in line)`); }
+      release = cfg.enabled ? await this.heavyLock.acquire(id, signal) : () => {};
+      if (!release) return 'Stopped: this turn was stopped while waiting for the heavy-run lock. Nothing was run.';
+      at('running', commands[0], commands.length > 1 ? `batch 1/${commands.length}: ` : '');
       if (holder !== undefined) { const w = `waited ${took(Date.now() - t0)} for ${holder}'s heavy run`; out.push(w); say(w); }
       for (const [i, command] of commands.entries()) {
         const label = commands.length > 1 ? `batch ${i + 1}/${commands.length}: ` : '';
@@ -1803,6 +1828,7 @@ export class LiveEngine implements Engine {
           }
           if (this.guards.paused) {
             if (held === undefined) { held = Date.now(); say(`${label}held while automation is paused`); }
+            at('paused', undefined, label);
             await this.untilResumed(signal, cfg.poll_s * 1000);
             continue;
           }
@@ -1813,12 +1839,16 @@ export class LiveEngine implements Engine {
             try { const r = await this.readRunners(cfg.poll_s * 1000); busy = r ? ciOnSharedHost(r.report, cfg.shared_labels) : []; if (!r) unread = 'the runners cannot be read here (no code_repo.github or no runner report), so nothing was waited for'; }
             catch (e) { unread = `the runners could not be read (${(e as Error).message.replace(/\s+/g, ' ').slice(0, 160)}), so nothing was waited for`; }
             if (!busy.length) break;
+            // Said once as the wait starts (#597), and again with its length once it is over.
+            if (!first) say(`${label}waiting for CI on ${cfg.shared_labels.join(', ')} (${busy.join('; ')})`);
             first ??= busy;
+            at('ci', busy.join('; '), label);
             await this.sleep(cfg.poll_s * 1000);
           }
         }
         if (first) { const w = `${label}waited ${took(Date.now() - w0)} for CI on ${cfg.shared_labels.join(', ')} (${first.join('; ')})`; out.push(w); say(w); }
         else if (unread && i === 0) out.push(unread);
+        at('running', command, label);
         const r0 = Date.now();
         const r = await this.ports.proc.run(command, { cwd, timeoutMs: cfg.timeout_min * 60_000, ...env, ...(signal ? { signal } : {}) });
         await this.recordTestRun(id, cwd, { command, ok: r.code === 0, ms: Date.now() - r0 }, 'run_heavy');
@@ -1828,7 +1858,7 @@ export class LiveEngine implements Engine {
       }
       say(`ran ${commands.length === 1 ? `\`${commands[0].slice(0, 120)}\`` : `${commands.length} batches`} in ${took(Date.now() - t0)}`);
       return out.join('\n');
-    } finally { release(); if (turn) { turn.heavy = (turn.heavy ?? 1) - 1; turn.lastOutputAt = Date.now(); } }
+    } finally { this.heavyCalls.delete(call); release?.(); if (turn) { turn.heavy = (turn.heavy ?? 1) - 1; turn.lastOutputAt = Date.now(); } }
   }
 
   /**

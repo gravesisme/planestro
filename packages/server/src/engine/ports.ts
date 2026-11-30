@@ -380,6 +380,8 @@ export interface CustomToolDef {
   schema: Record<string, unknown>;
   inputSchema?: Record<string, unknown>;
   handler: (args: Record<string, unknown>) => Promise<string>;
+  /** planestro itself holds this call for as long as its wait and its run take (run_heavy): a runner that answers one call at a time answers the others beside it (#597). */
+  held?: boolean;
 }
 export interface CustomTurnOptions {
   label: string;
