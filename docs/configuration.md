@@ -296,6 +296,16 @@ waited for, and how long, is in its answer and the item's Activity. A Bash call 
 patterns or the allow rules permit and nothing the deny rules refuse. Waiting on the lock or on
 CI is not waiting on a person: a turn that is stopped stops waiting.
 
+A waiting call is said as it starts to wait, not only once it has run (#597): the item's Activity
+gets `heavy run: queued behind HH-12's heavy run (position 1 in line)` and `heavy run: waiting for
+CI on hh-mac (…)`, and `runners_busy` (the orchestrator's `runner_status` too) lists the heavy runs
+planestro holds: which one runs, which wait, behind what and for how long. The worker's other
+planestro tools answer while its `run_heavy` call is held, on every runner (a Codex app-server
+worker's calls are otherwise answered one at a time). A `report_blocked` made while the worker's own
+`run_heavy` is queued or running is refused in words, with where the call stands: a queue is not a
+block, and the call's answer is coming. A turn whose `run_heavy` is queued is not quiet for
+`concurrency.turn_quiet_min`, as one whose command runs never was.
+
 A command `run_heavy` refuses is answered with what it would take to run there: a `patterns` entry
 or an allow rule that covers it, which only you add. When a worker's Bash request is delegated to
 the orchestrator, the request says whether `run_heavy` would run that command as it stands or

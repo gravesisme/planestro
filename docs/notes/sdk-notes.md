@@ -356,7 +356,21 @@ a live worker) would have matched it.
    run_heavy's call is bounded by `heavy_runs.timeout_min` a batch, and the
    planestro server pins `timeout` (24 h) so an `MCP_TOOL_TIMEOUT` in the user's
    environment cannot cut it. Codex app-server dynamic tool calls (codex-cli
-   0.154) showed no timeout of their own in the binary's strings.
+   0.154) showed no timeout of their own in the binary's strings, and one
+   answered after 40 minutes in the field (HH-975, 2026-11-27, #597).
+21. **A Codex app-server thread sends a second `item/tool/call` while one is
+   unanswered (#597).** Seen in the field, not in a probe: HH-975's
+   `runners_busy`, `append_activity` and `report_blocked` requests arrived
+   while its `run_heavy` was pending, and planestro's port, which answered
+   server requests strictly one after another, answered all of them in the
+   second the run ended. The port now answers a call planestro holds
+   (`CustomToolDef.held`: `run_heavy`) beside that chain; every other request
+   (tool calls, approvals, user input) keeps its order. The Claude path has no
+   such chain: its in-process server is the MCP SDK's `Protocol`, which starts
+   each request's handler without awaiting the last (read in 1.x's
+   `_onrequest`, not probed). No progress notification reaches
+   the model on either runner while a call is pending, so what a worker can
+   learn of a queued call comes from another call (`runners_busy`).
 
 ## Engine decisions confirmed by the spike
 

@@ -27,6 +27,45 @@ export class HeavyLock {
   }
 }
 
+/**
+ * One run_heavy call planestro holds (#597): what it waits behind or runs, and since when. In memory, like the lock, and
+ * kept in the order the calls came in, which is the lock's. HH-975's call waited 40 minutes (29 behind HH-974's run, 11
+ * behind CI) and said nothing, so its worker read a queue as a dead tool service and reported blocked.
+ */
+export interface HeavyCall { id: string; since: number; state: 'queued' | 'paused' | 'ci' | 'running'; stateSince: number; /** `queued`: whose run it waits behind; `ci`: the jobs; `running`: the command. */ what?: string; /** `batch 2/3: ` or empty. */ label?: string }
+
+/** Where one held call stands, in words a worker can act on: what it waits behind, its place in line, the wait so far. */
+export function heavyCallText(c: HeavyCall, calls: readonly HeavyCall[], now: number): string {
+  const sofar = `${took(now - c.stateSince)} so far`;
+  const total = c.stateSince - c.since >= 1000 ? `, ${took(now - c.since)} since the call` : '';
+  const label = c.label ?? '';
+  if (c.state === 'queued') {
+    const line = calls.filter((x) => x.state === 'queued');
+    // Whose run holds the lock now: the first call no longer queued (the one it queued behind may have ended since).
+    const holder = calls.find((x) => x.state !== 'queued')?.id ?? c.what;
+    return `queued behind ${holder ? `${holder}'s` : 'another'} heavy run, position ${line.indexOf(c) + 1} of ${line.length} waiting, ${sofar}`;
+  }
+  if (c.state === 'paused') return `${label}held while automation is paused, ${sofar}${total}`;
+  if (c.state === 'ci') return `${label}waiting for CI on a runner that shares this machine (${c.what ?? 'a job'}), ${sofar}${total}`;
+  return `${label}running \`${(c.what ?? '').slice(0, 120)}\`, ${sofar}${total}`;
+}
+
+/** The held run_heavy calls as runners_busy / runner_status say them (#597), `me`'s marked; empty when there is none. */
+export function heavyQueueText(calls: readonly HeavyCall[], now: number, me?: string): string {
+  if (!calls.length) return '';
+  return ['Heavy local runs planestro holds (run_heavy), in the order they were called:', ...calls.map((c) => `${c.id}${c.id === me ? ' (yours)' : ''}: ${heavyCallText(c, calls, now)}`),
+    ...(me !== undefined && calls.some((c) => c.id === me) ? ['Your run_heavy call is held by planestro, not lost: it answers when its run ends. Do not call it again and do not report_blocked over the wait.'] : [])].join('\n');
+}
+
+/** What report_blocked answers while the worker's own run_heavy call is held (#597): a wait is not a block. Undefined: none is held. */
+export function heavyBlockRefusal(calls: readonly HeavyCall[], id: string, now: number): { said: string; activity: string } | undefined {
+  const mine = calls.filter((c) => c.id === id);
+  if (!mine.length) return undefined;
+  const where = mine.map((c) => heavyCallText(c, calls, now)).join('; ');
+  return { activity: `report_blocked refused: its run_heavy call is still held (${where})`,
+    said: `Not recorded: your run_heavy call is still held by planestro (${where}). That is a wait on a queue, CI or the command itself, not a failed tool: planestro's other tools answer meanwhile (runners_busy shows the queue), and the call answers with its result when the run ends. Do not report blocked over it and do not call run_heavy again; wait for its answer. If you are still blocked once it has answered, call report_blocked then.` };
+}
+
 const has = (labels: string[], shared: string[]) => labels.some((l) => shared.some((s) => s.toLowerCase() === l.toLowerCase()));
 
 /**
