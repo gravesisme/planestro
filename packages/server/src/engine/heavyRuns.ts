@@ -1,5 +1,6 @@
 import type { Config } from '@planestro/shared';
 import type { RunnerReport } from './ports.ts';
+import { runnerUp } from './runners.ts';
 import type { PermissionRedirect } from '@planestro/shared';
 import { allowedByRules, BASE_ALLOWED, type Policy } from './policy.ts';
 
@@ -37,7 +38,7 @@ const has = (labels: string[], shared: string[]) => labels.some((l) => shared.so
 export function ciOnSharedHost(report: RunnerReport, shared: string[]): string[] {
   if (!shared.length) return [];
   const out: string[] = [];
-  const online = report.runners.filter((r) => r.online && has(r.labels, shared));
+  const online = report.runners.filter((r) => runnerUp(report, r) && has(r.labels, shared));   // #596: a runner on a job is online, whatever the API lists
   for (const j of report.jobs) {
     if (!has(j.labels, shared)) continue;
     if (j.status === 'in_progress') out.push(`run ${j.runId} running${j.runner ? ` on ${j.runner}` : ''}`);
