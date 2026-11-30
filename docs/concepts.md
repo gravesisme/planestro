@@ -221,7 +221,9 @@ counts against `max_iterations`, a budget of its own beside the turn and dollar 
 A worker that makes sounds or models is a Claude session with that service's tools. A model row
 names MCP servers in `mcp` (`elevenlabs`, `meshy`, …); the servers themselves, with their keys,
 live in `planestro.local.yml` under `mcp_servers`, machine-local and gitignored (Settings → MCP
-servers adds, tests and imports them from Claude Code or Codex; their keys are never shown back). Every call to
+servers adds, tests and imports them from Claude Code or Codex; their keys are never shown back; one that
+signs in with OAuth is signed in there, and an item whose server's login is over stops as `mcp_auth`
+rather than run without it). Every call to
 those tools passes through planestro and counts against `mcp_calls_per_item`, the one spend cap
 planestro can meter itself; past it the calls are refused and the worker is told to finish or say
 what it still needs. A call the server answers with an error (a folder it cannot write to, a bad
