@@ -1,10 +1,10 @@
 import * as sdk from '@anthropic-ai/claude-agent-sdk';
-import { query, tool, createSdkMcpServer, type HookCallback, type CanUseTool } from '@anthropic-ai/claude-agent-sdk';
+import { query, tool, createSdkMcpServer, type HookCallback, type CanUseTool, type McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { KNOWN_USAGE_LIMIT_PREFIXES, USAGE_ERROR_CODES, isUsageLimitText, resetTime, worseRateLimit, type RateLimitSnapshot, emptySplit, splitPlus, splitBudgetTokens, type TokenSplit } from '@planestro/shared';
-import type { AccountCredentials, ClaudePort, TurnOptions, TurnResult, CustomTurnOptions, ResumeQuote, UndeliveredReport, ConnectionDrop } from '../ports.ts';
+import type { AccountCredentials, ClaudePort, TurnOptions, TurnResult, CustomTurnOptions, ResumeQuote, UndeliveredReport, ConnectionDrop, McpServerSpec } from '../ports.ts';
 import { secretDenial, type SecretOptions } from '../secrets.ts';
 import { gitDenial } from '../gitDenials.ts';
 
@@ -12,7 +12,8 @@ const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 import { workerTools } from './workerTools.ts';
 import { LONG_RUN_NOTE, PLANESTRO_TOOL_TIMEOUT_MS } from '../heavyRuns.ts';
 import { itemEnv } from './itemEnv.ts';
-import { mcpLost } from '../mcpBudget.ts';
+import { mcpLost, mcpServerOf } from '../mcpBudget.ts';
+import { loginEnded, RENEW_BEFORE_MS } from '../../mcpOAuth.ts';
 /**
  * A worker's shell goes back to its worktree after every command (#96): without this a `cd` carries
  * over to the next call, and neither the policy nor the orchestrator can say where a command runs.
@@ -118,12 +119,16 @@ export class LiveClaudePort implements ClaudePort {
         result.parked = 'question';
         return { behavior: 'deny', message: `Questions recorded by planestro. End your turn now; you will be resumed with the answers.${backgroundNote(gate.park())}` };
       }
+      // A call to a server that signs in (#526): its login is made current first, in code, before the call is judged or counted.
+      const signedIn = mcpServerOf(toolName);
+      if (signedIn && o.mcpLogins?.[signedIn]) { const ended = await keepLogin(signedIn); if (ended) return { behavior: 'deny', message: ended }; }
       const decision = await o.onPermission({ tool: toolName, input });
       if (decision.action === 'allow') return { behavior: 'allow', updatedInput: input };
       if (decision.action === 'deny') return { behavior: 'deny', message: decision.message };
       result.parked = 'permission';
       return { behavior: 'deny', message: PARK_MSG + backgroundNote(gate.park()) };
     };
+    const keepLogin = loginKeeper(o, (servers) => q.setMcpServers({ planestro, ...servers } as Record<string, McpServerConfig>));
     const q = query({
       prompt: gate.open(o.prompt),
       options: {
@@ -185,6 +190,37 @@ export function longRunHook(): HookCallback {
     if (typeof r?.timedOutAfterMs !== 'number') return { continue: true };
     return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: LONG_RUN_NOTE } };
   };
+}
+
+/**
+ * Keeps the logins of a turn's OAuth servers current while it runs (#526). The CLI holds each server's token as a fixed
+ * `Authorization` header, so before a call to such a server: a token about to end is renewed (the engine's `McpLogin`,
+ * never the model), and when the store's token is no longer the one the CLI was handed (this renewal, or another
+ * turn's) the servers are handed over again with it (`setMcpServers`; planestro's own in-process server is the same
+ * instance and stays connected). Answers undefined when the call may go, else what to tell the worker: the login is
+ * over, or could not be handed over. One at a time, so two calls never hand over twice. Read from the SDK's contract,
+ * not exercised against a live CLI: a hand-over that does not take leaves the call to fail with the server's own 401.
+ */
+export function loginKeeper(o: Pick<TurnOptions, 'mcpServers' | 'mcpLogins'>, setServers: (servers: Record<string, McpServerSpec>) => Promise<{ errors?: Record<string, string> }>): (server: string) => Promise<string | undefined> {
+  const servers: Record<string, McpServerSpec> = { ...(o.mcpServers ?? {}) };
+  const handed = (name: string) => { const s = servers[name]; return s && s.type === 'http' ? s.headers?.Authorization : undefined; };
+  let last: Promise<unknown> = Promise.resolve();
+  const keep = async (name: string): Promise<string | undefined> => {
+    const login = o.mcpLogins?.[name], spec = servers[name];
+    if (!login || !spec || spec.type !== 'http') return undefined;
+    if (login.endsWithin(RENEW_BEFORE_MS)) { const ended = await login.renew(); if (ended) return ended; }
+    const now = login.authorization();
+    if (!now) return loginEnded(name, 'it was signed out');
+    if (now === handed(name)) return undefined;
+    const next = { ...servers, [name]: { ...spec, headers: { ...spec.headers, Authorization: now } } };
+    try {
+      const r = await setServers(next);
+      if (r.errors?.[name]) return `planestro renewed ${name}'s login but the session could not reconnect to it (${r.errors[name].replace(/\s+/g, ' ').slice(0, 200)}). This call was not made and not counted. Try once more; if it says this again, end your turn: the next one starts with the renewed login.`;
+      servers[name] = next[name];
+      return undefined;
+    } catch (e) { return `planestro renewed ${name}'s login but could not hand it to this session (${String((e as Error).message ?? e).replace(/\s+/g, ' ').slice(0, 200)}). This call was not made and not counted. End your turn: the next one starts with the renewed login.`; }
+  };
+  return (name) => { const run = last.then(() => keep(name)); last = run.catch(() => {}); return run; };
 }
 
 /**

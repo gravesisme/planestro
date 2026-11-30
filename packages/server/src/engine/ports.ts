@@ -1,3 +1,4 @@
+import type { McpLogin } from '../mcpOAuth.ts';
 import { basename, matchesGlob } from 'node:path';
 import type { Runner, RateLimitSnapshot, CodexEffort, CodexTier, TokenSplit, CiAttemptTiming, CiJobTiming } from '@planestro/shared';
 /**
@@ -283,6 +284,12 @@ export interface ClaudeTurnExtras {
   fallbackModel?: string;
   /** Servers beyond planestro's own that this session gets, by name, as the SDK takes them. Their tools reach onPermission like any other. */
   mcpServers?: Record<string, McpServerSpec>;
+  /**
+   * The logins of the `mcpServers` that sign in with OAuth (#526), by name. Each server's spec already carries the token
+   * as its `Authorization` header as the turn starts; this is what the port renews it with while the turn runs, in code:
+   * a token about to end is renewed before the call that needs it, and a login that cannot be is said to the worker in words.
+   */
+  mcpLogins?: Record<string, McpLogin>;
   /** Recognized aliases of Planestro's operator endpoint, never eligible external tools. */
   operatorHosts?: string[];
   /**
