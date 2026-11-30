@@ -6,15 +6,15 @@ import { readFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolText } from '../src/engine/sessions/externalTools.ts';
-const calls = vi.hoisted(() => ({ forwarded: 0, closed: 0, connected: 0, result: undefined as unknown }));
+const calls = vi.hoisted(() => ({ forwarded: 0, closed: 0, connected: 0, result: undefined as unknown, fail: undefined as Error | undefined }));
 vi.mock('../src/instances.ts', () => ({ listInstances: () => ({ live: [{ port: 4300, url: 'http://machine.example.test:4300' }] }) }));
 vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({ Client: class {
   async connect() { calls.connected++; }
   async listTools() { return { tools: [{ name: 'create', description: 'Create a resource', inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'], additionalProperties: false } }] }; }
-  async callTool() { calls.forwarded++; return calls.result ?? { content: [{ type: 'text', text: 'created' }] }; }
+  async callTool() { calls.forwarded++; if (calls.fail) throw calls.fail; return calls.result ?? { content: [{ type: 'text', text: 'created' }] }; }
   async close() { calls.closed++; }
 } }));
-beforeEach(() => { calls.forwarded = calls.closed = calls.connected = 0; calls.result = undefined; });
+beforeEach(() => { calls.forwarded = calls.closed = calls.connected = 0; calls.result = undefined; calls.fail = undefined; });
 const base = { phase: 'implement', mcpServers: { service: { type: 'http', url: 'https://example.test/mcp', headers: { Authorization: 'parent-only-secret' } } } } as unknown as TurnOptions;
 it('enforces external permission/call budgets before forwarding, scopes calls, and closes turn clients', async () => {
   let used = 0, parked = false;
@@ -48,6 +48,24 @@ it("returns the tool's text, and a tool error as a failed call rather than a suc
   expect(await scope.call(request)).toBe('created');
   calls.result = { isError: true, content: [{ type: 'text', text: 'quota exceeded' }] };
   await expect(scope.call({ ...request, callId: 'two' })).rejects.toThrow('service reported an error: quota exceeded');
+  scope.close(); await bridge.close();
+});
+it('tells the engine how each call ended, and hands the worker its answer with the error (#598)', async () => {
+  const heard: unknown[] = [];
+  const bridge = await externalTools({ ...base, onPermission: async () => ({ action: 'allow' }), onMcpResult: (r) => { heard.push(r); return r.ok ? undefined : 'planestro: not counted'; } });
+  const scope = new ScopedTools('thread', 'turn', bridge.tools);
+  const request = { threadId: 'thread', turnId: 'turn', tool: 'service__create', arguments: { prompt: 'synthetic' } };
+  expect(await scope.call({ ...request, callId: 'one' })).toBe('created');
+  calls.result = { isError: true, content: [{ type: 'text', text: 'Directory (/x) is not writeable' }] };
+  await expect(scope.call({ ...request, callId: 'two' })).rejects.toThrow('service reported an error: Directory (/x) is not writeable\n\nplanestro: not counted');
+  // A call that threw got no answer from the server: lost, never a failure the server reported.
+  calls.fail = new Error('MCP error -32001: Request timed out');
+  await expect(scope.call({ ...request, callId: 'three' })).rejects.toThrow('MCP error -32001: Request timed out\n\nplanestro: not counted');
+  expect(heard).toEqual([
+    { tool: 'mcp__service__create', ok: true },
+    { tool: 'mcp__service__create', ok: false, error: 'Directory (/x) is not writeable' },
+    { tool: 'mcp__service__create', ok: false, lost: true, error: 'MCP error -32001: Request timed out' },
+  ]);
   scope.close(); await bridge.close();
 });
 it('saves media to a file and names it, never base64 in the conversation (#366)', async () => {
