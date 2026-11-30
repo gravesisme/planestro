@@ -961,18 +961,20 @@ export class TurnRunner {
    * itself, and proposed drawing them procedurally (HH-114).
    */
   withImplementer(id: string, rendered: string): string {
+    const BUDGET_LINE = 'the number on that line; not a heading, not bold, no list marker: planestro reads it into the approval form';
     const fm = this.ctx.store.requireItem(id).file.frontmatter;
     const impl = this.ctx.store.config.models.find((m) => m.id === fm.implementer);
     if (!impl || fm.kind === 'epic') return rendered;
     const runner = impl.runner ?? 'claude';
     const lines = [`## Who implements this plan`, '', `${impl.label} (\`${impl.id}\`, ${runner} runner) carries out the approved plan, not you.${impl.description ? ` ${impl.description}` : ''}`];
-    // Paid tools (#157): the plan states what they will cost in calls, and a person approves that number.
-    if (impl.mcp.length) lines.push('', `It has ${impl.mcp.join(', ')} (MCP), and each call there costs money. State in the plan, under a line that starts \`MCP budget:\`, how many ${impl.mcp.join(' / ')} calls the work needs in all, generations and retries included, with a sentence of why. ${impl.user_approves_plans ? 'The user approves that number with the plan; past it the calls are refused.' : 'Past it the calls are refused.'}`);
+    // Paid tools (#157): the plan states what they will cost in calls, and a person approves that number. The exact line is
+    // given (#600, HH-985): a budget written as a heading reached the approval form as an empty field.
+    if (impl.mcp.length) lines.push('', `It has ${impl.mcp.join(', ')} (MCP), and each call there costs money. State in the plan how many ${impl.mcp.join(' / ')} calls the work needs in all, generations and retries included, on a line of its own that reads exactly \`MCP budget: <n>\` (${BUDGET_LINE}), with a sentence of why on the line under it. ${impl.user_approves_plans ? 'The user approves that number with the plan; past it the calls are refused.' : 'Past it the calls are refused.'}`);
     // A request that names a server its implementer lacks (#366, HH-538: "generate the takes with ElevenLabs" planned for a
     // worker with no ElevenLabs): the planner says which tools it calls, so approval can see the implementer cannot.
     const known = [...new Set([...Object.keys(this.ctx.store.local.mcp_servers ?? {}), ...this.ctx.store.config.models.flatMap((m) => m.mcp)])];
     const lacking = mcpServersNamed(`${getSection(this.ctx.store.requireItem(id).file, 'Description')}\n${getSection(this.ctx.store.requireItem(id).file, 'Notes')}`, known).filter((s) => !impl.mcp.some((x) => x.toLowerCase() === s.toLowerCase()));
-    if (lacking.length) lines.push('', `The request names ${lacking.join(', ')} (MCP), which ${impl.label} does not have. If the work calls ${lacking.length > 1 ? 'them' : 'it'}, name each tool it calls in the plan as \`mcp__<server>__<tool>\` and state, under a line that starts \`MCP budget:\`, how many calls the work needs in all: approval then shows that the implementer must change to a model that has ${lacking.length > 1 ? 'them' : 'it'}. Do not plan around ${lacking.length > 1 ? 'them' : 'it'} (no placeholder assets, no other route to the service).`);
+    if (lacking.length) lines.push('', `The request names ${lacking.join(', ')} (MCP), which ${impl.label} does not have. If the work calls ${lacking.length > 1 ? 'them' : 'it'}, name each tool it calls in the plan as \`mcp__<server>__<tool>\` and state how many calls the work needs in all on a line of its own that reads exactly \`MCP budget: <n>\` (${BUDGET_LINE}): approval then shows that the implementer must change to a model that has ${lacking.length > 1 ? 'them' : 'it'}. Do not plan around ${lacking.length > 1 ? 'them' : 'it'} (no placeholder assets, no other route to the service).`);
     if (fm.planner !== fm.implementer) lines.push('', `You are writing the brief it follows. Plan for what ${impl.label} can do${runner === 'claude' ? '' : ', and do not plan to do its work yourself (for example drawing images in code because you cannot generate them)'}: name the files it must produce, the checks that prove them, and anything it must not touch.`);
     return `${rendered}\n\n${lines.join('\n')}`;
   }

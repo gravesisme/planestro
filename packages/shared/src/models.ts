@@ -198,8 +198,23 @@ export function planToolsMissing(plan: string, implementer: Pick<ModelDef, 'mcp'
   return [...named].filter(([server]) => !has(implementer, server)).map(([server, tools]) => ({ server, tools: [...tools], models: models.filter((m) => has(m, server)).map((m) => m.id) }));
 }
 
-/** The number a plan states on its `MCP budget:` line (#157), offered as the budget at approval; undefined when it states none. */
+/**
+ * The number a plan states on its `MCP budget:` line (#157), offered as the budget at approval; undefined when it states none.
+ * The line may be a heading, a bullet, a numbered step, a quote or bold (#600, HH-985: `## MCP budget: 8 ElevenLabs calls in
+ * all` left the field empty). The number is on that line, or opens the next one that has text, never as a list's `1.`.
+ */
 export function mcpBudgetOf(plan: string): number | undefined {
-  const m = /^\s*(?:[-*]\s*)?\**MCP budget:?\**:?\s*\**\s*(\d+)/im.exec(plan);
-  return m ? Number(m[1]) : undefined;
+  const m = /^[ \t]*(?:(?:#{1,6}|>|[-*+]|\d{1,3}[.)])[ \t]*)*[*_]*MCP budget(?:[*_:]|[ \t])*(?:(\d+)|\r?\n\s*(?:[-*+>][ \t]+)?[*_]*(\d+)(?![.)][ \t]))/im.exec(plan);
+  return m ? Number(m[1] ?? m[2]) : undefined;
+}
+
+/**
+ * The budget the approval offers (#600): the plan's own line, else the number the orchestrator named when its approve_plan
+ * was refused as the user's (`op_data.mcp_budget_suggested`, kept only while the item is PLAN_READY). A suggestion, never a budget.
+ */
+export function mcpBudgetOffered(plan: string, opData?: Record<string, unknown>): { calls: number; from: 'plan' | 'orchestrator' } | undefined {
+  const stated = mcpBudgetOf(plan);
+  if (stated !== undefined) return { calls: stated, from: 'plan' };
+  const named = opData?.mcp_budget_suggested;
+  return typeof named === 'number' && Number.isInteger(named) && named >= 0 ? { calls: named, from: 'orchestrator' } : undefined;
 }
