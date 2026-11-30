@@ -17,7 +17,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import type { Hono } from 'hono';
-import { discoverAuthorizationServerMetadata, discoverOAuthServerInfo, exchangeAuthorization, extractWWWAuthenticateParams, refreshAuthorization, registerClient, startAuthorization } from '@modelcontextprotocol/sdk/client/auth.js';
+import { discoverAuthorizationServerMetadata, discoverOAuthServerInfo, exchangeAuthorization, extractWWWAuthenticateParams, refreshAuthorization, registerClient, selectClientAuthMethod, startAuthorization } from '@modelcontextprotocol/sdk/client/auth.js';
 import { OAuthError, ServerError, TemporarilyUnavailableError, TooManyRequestsError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { checkResourceAllowed, resourceUrlFromServerUrl } from '@modelcontextprotocol/sdk/shared/auth-utils.js';
 import type { AuthorizationServerMetadata, OAuthClientMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
@@ -83,13 +83,61 @@ function lapse(store: OAuthStore, name: string, t: Tokens, why: string): void {
   putOAuth(store, name, ({ tokens: _gone, ...o }) => ({ ...o, lapsed: why }));
 }
 
-/** Sign out: the tokens go, the registered client stays for the next sign-in. Nothing is revoked at the provider. */
-export function signOut(store: OAuthStore, name: string): LocalConfig {
+/** How a sign-out went at the provider (RFC 7009): revoked there, no endpoint to ask, or asked and not answered. `said` is the sentence for the user. */
+export interface SignedOut { local: LocalConfig; revoked: 'yes' | 'no_endpoint' | 'failed'; said: string }
+
+/**
+ * Sign out. The login is deleted here first, whatever follows: from that write on no turn starts with it, and a turn
+ * in flight has its next call to the server refused (the engine's `mcpRefusal`). Then the provider is asked to revoke
+ * it, best effort: with a `revocation_endpoint` in its metadata the refresh token and the access token are posted
+ * there. What came of that is said, never assumed: with no endpoint, or no answer, the token may stay valid at the
+ * provider until it expires, and the card says so (`lapsed`). The registered client stays for the next sign-in.
+ */
+export async function signOut(store: OAuthStore, name: string, o: OAuthOptions = {}): Promise<SignedOut> {
   const s = store.local.mcp_servers[name];
   if (!s) throw new Error(`no MCP server ${name} on this machine`);
   if (!isOAuth(s)) throw new Error(`${name} does not sign in with OAuth`);
-  putOAuth(store, name, ({ tokens: _gone, lapsed: _why, ...o }) => o);
-  return store.local;
+  const t = s.oauth.tokens;
+  putOAuth(store, name, ({ tokens: _gone, lapsed: _why, ...rest }) => ({ ...rest, ...(t ? { lapsed: 'it was signed out' } : {}) }));
+  if (!t) return { local: store.local, revoked: 'yes', said: `${name} was not signed in.` };
+  const r = await revokeAt(s, t, o);
+  const host = (() => { try { return new URL(t.issuer).host; } catch { return 'the provider'; } })();
+  const said = r === 'yes' ? `${name} is signed out, and its login is revoked at ${host}.`
+    : r === 'no_endpoint' ? `${name} is signed out here; ${host} has no revocation endpoint, so the token may stay valid there until it expires.`
+    : `${name} is signed out here; ${host} could not be asked to revoke the login (${r.failed}), so the token may stay valid there until it expires.`;
+  const revoked = typeof r === 'string' ? r : 'failed';
+  // Only while it is still signed out: a sign-in since then is not written over.
+  if (!store.local.mcp_servers[name]?.oauth?.tokens) putOAuth(store, name, (cur) => ({ ...cur, lapsed: revoked === 'yes' ? `it was signed out (and revoked at ${host})` : `it was signed out here; ${revoked === 'no_endpoint' ? `${host} has no revocation endpoint` : `${host} could not be asked to revoke it`}, so the token may stay valid there until it expires` }));
+  return { local: store.local, revoked, said };
+}
+
+/**
+ * RFC 7009, the one request here the MCP SDK has no helper for: `token` and `token_type_hint` as a form, with the
+ * client's authentication as the token endpoint takes it, through the same https-only policy. The refresh token first
+ * (revoking it ends the grant), then the access token. A 200 is a revocation; anything else is said.
+ */
+async function revokeAt(s: Server & { url: string; oauth: McpOAuth }, t: Pick<Tokens, 'access_token' | 'refresh_token' | 'issuer' | 'client_id'>, o: OAuthOptions): Promise<'yes' | 'no_endpoint' | { failed: string }> {
+  const fetchFn = oauthFetchPolicy(s.url, o.fetch);
+  const secrets = [t.access_token, t.refresh_token ?? ''];
+  try {
+    const metadata = await discoverAuthorizationServerMetadata(t.issuer, { fetchFn }) as (AuthorizationServerMetadata & { revocation_endpoint?: string; revocation_endpoint_auth_methods_supported?: string[] }) | undefined;
+    if (!metadata || noSlash(metadata.issuer) !== noSlash(t.issuer)) return { failed: 'its metadata could not be read' };
+    if (!metadata.revocation_endpoint) return 'no_endpoint';
+    const client = clientOf(s.oauth, t.client_id);
+    const methods = metadata.revocation_endpoint_auth_methods_supported ?? metadata.token_endpoint_auth_methods_supported ?? [];
+    for (const [token, hint] of [[t.refresh_token, 'refresh_token'], [t.access_token, 'access_token']] as const) {
+      if (!token) continue;
+      const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' });
+      const form = new URLSearchParams({ token, token_type_hint: hint });
+      const method = client.client_secret ? selectClientAuthMethod(client, methods) : 'none';
+      if (method === 'client_secret_basic') headers.set('authorization', `Basic ${Buffer.from(`${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret!)}`).toString('base64')}`);
+      else { form.set('client_id', client.client_id); if (method === 'client_secret_post') form.set('client_secret', client.client_secret!); }
+      const r = await fetchFn(metadata.revocation_endpoint, { method: 'POST', headers, body: form });
+      await r.body?.cancel().catch(() => {});
+      if (!r.ok) return { failed: `it answered ${r.status}` };
+    }
+    return 'yes';
+  } catch (e) { return { failed: scrubbed((e as Error).message ?? String(e), s, secrets) }; }
 }
 
 /** The client a login was issued to, with its secret if it has one: the one registered, or the one the user entered. */
@@ -258,6 +306,8 @@ async function renewOnce(store: OAuthStore, name: string, o: OAuthOptions): Prom
     if (!metadata || noSlash(metadata.issuer) !== noSlash(t.issuer)) return { ok: false, lapsed: false, why: `its authorization server's metadata could not be read (${t.issuer})` };
     const next = await refreshAuthorization(t.issuer, { metadata, clientInformation: clientOf(s.oauth, t.client_id), refreshToken: t.refresh_token, resource: t.resource, fetchFn });
     // Kept only if it is still the login that was renewed: a sign-in or sign-out meanwhile wins.
+    // One that was signed out while it was renewed is not kept, and what the renewal made is revoked too.
+    if (!store.local.mcp_servers[name]?.oauth?.tokens) void revokeAt(s, { ...t, access_token: next.access_token, refresh_token: next.refresh_token }, o);
     if (sameLogin(store.local.mcp_servers[name]?.oauth?.tokens, t)) putOAuth(store, name, (cur) => ({ ...cur, tokens: tokensFrom({ ...next, scope: next.scope ?? t.scope }, o.now?.() ?? Date.now(), { issuer: t.issuer, client_id: t.client_id, resource: t.resource, url: t.url }) }));
     return { ok: true };
   } catch (e) {
@@ -320,7 +370,7 @@ export interface McpLogin {
 }
 
 /** What a worker is told when a server's login ended under its turn: what it is, who can mend it, what to do now. */
-export const loginEnded = (name: string, why: string): string => `${name}'s login ended during this turn and could not be renewed (${why}). It needs signing in again (Settings → MCP servers), which only the user can do: stop calling ${name}, and report_blocked saying so if the work needs it.`;
+export const loginEnded = (name: string, why: string): string => `${name}'s login ended during this turn (${why}). It needs signing in again (Settings → MCP servers), which only the user can do. Do not call ${name} again: finish the work that does not need it, or report_blocked saying what still needs ${name}.`;
 
 export function mcpLogin(store: OAuthStore, name: string, o: OAuthOptions = {}): McpLogin {
   const now = () => o.now?.() ?? Date.now();
@@ -377,11 +427,12 @@ export function callbackPage(r: SignInResult): string {
 
 /**
  * The sign-in's routes, on the app itself (before `/api`'s own): start and sign out from Settings, and the callback.
+ * A sign-in that finishes is told to the engine (`onSignedIn`), which unblocks the items that stopped for it.
  * Starting one is this machine's only: the provider sends the browser back to loopback, and what comes of it is a
  * credential. The callback is the guard's one cross-site exception (`oauthCallbackNavigation`); it reads `state`,
  * `code`, `error` and `iss` and nothing else, and answers a static page.
  */
-export function mcpOAuthRoutes(app: Hono, store: OAuthStore, signIns: McpSignIns, bind: { host: string; port: number }, view: (local: LocalConfig) => unknown = (l) => l): void {
+export function mcpOAuthRoutes(app: Hono, store: OAuthStore, signIns: McpSignIns, bind: { host: string; port: number }, view: (local: LocalConfig) => unknown = (l) => l, o: OAuthOptions & { /** A sign-in finished: the engine sends the items that waited on it back to work. */ onSignedIn?: (name: string) => void } = {}): void {
   const page = (r: SignInResult) => new Response(callbackPage(r), { status: r.ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
   app.post('/api/config/mcp-servers/:name/sign-in', async (c) => {
     if (!fromThisMachine(c)) return c.json({ error: 'an MCP server is signed in only on the machine running planestro: its provider sends the browser back to that machine' }, 403);
@@ -389,10 +440,13 @@ export function mcpOAuthRoutes(app: Hono, store: OAuthStore, signIns: McpSignIns
     if (!redirectUri) return c.json({ error: `this server listens on ${bind.host} only, and a sign-in comes back to localhost: start planestro on loopback or every interface to sign in` }, 400);
     try { return c.json(await signIns.start(c.req.param('name'), redirectUri)); } catch (e) { return c.json({ error: (e as Error).message }, 400); }
   });
-  app.post('/api/config/mcp-servers/:name/sign-out', (c) => { try { return c.json({ local: view(signOut(store, c.req.param('name'))) }); } catch (e) { return c.json({ error: (e as Error).message }, 400); } });
+  // Sign-out only takes a capability away, so a paired device may do it, as it may remove a server.
+  app.post('/api/config/mcp-servers/:name/sign-out', async (c) => { try { const r = await signOut(store, c.req.param('name'), o); return c.json({ ...r, local: view(r.local) }); } catch (e) { return c.json({ error: (e as Error).message }, 400); } });
   app.get(OAUTH_CALLBACK_PATH, async (c) => {
     if (!fromThisMachine(c)) return page({ ok: false, error: 'A sign-in is finished on the machine running planestro.' });
     const q = (k: string) => c.req.query(k);
-    return page(await signIns.finish({ state: q('state'), code: q('code'), error: q('error'), iss: q('iss') }));
+    const r = await signIns.finish({ state: q('state'), code: q('code'), error: q('error'), iss: q('iss') });
+    if (r.ok) try { o.onSignedIn?.(r.name); } catch { /* the login is kept; the items are unblocked by hand */ }
+    return page(r);
   });
 }

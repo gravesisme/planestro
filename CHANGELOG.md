@@ -47,7 +47,9 @@
   **Sign in** on its card, on the machine running planestro. planestro finds the authorization server, registers itself
   (or uses a client id you enter), and keeps the login in `planestro.local.yml`, never shown back; it renews it before
   each turn and under a running one, for Claude and Codex app-server workers alike. A login that is missing or over
-  stops the item as `mcp_auth` instead of starting a session without the server. **Test** says *needs sign-in* apart
+  stops the item as `mcp_auth` instead of starting a session without the server; that stop comes straight to you, and
+  signing in unblocks the items it stopped. **Sign out** deletes the login, refuses a running turn's next call to the
+  server and revokes the login at the provider, saying so when the provider cannot. **Test** says *needs sign-in* apart
   from *not reached*, and **Import** brings a server that asks for a login across as one to sign in.
 - An item submitted too early can go back to Not yet submitted after work has started and before its pull request exists
   (#584): the board's **Move to BACKLOG**, the operator MCP's `move_item` and the orchestrator's new `return_to_backlog`

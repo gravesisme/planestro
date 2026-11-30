@@ -67,9 +67,20 @@ token and hands the session the access token (Claude as the server's `Authorizat
 Codex's app-server through planestro's own connection, so the Codex process never holds it), and
 it renews again under a running turn before a call that would outlive the token. **No turn ever
 waits for a sign-in:** when the login is missing, revoked, or refused at renewal, the item stops
-as `mcp_auth` with nothing started, and **Sign in** then unblock carries it on. **Test** says
-*needs sign-in* apart from a server it could not reach. **Sign out** forgets the login here
-(nothing is revoked at the provider). One login serves every model and account on this machine
+as `mcp_auth` with nothing started. That stop comes straight to you (the orchestrator has no tool
+that signs in), and **Sign in** is all it takes: every item stopped on that server is unblocked and
+the turn that was stopped starts by itself, unless automation is paused (it starts when you resume)
+or its model names another server that is still signed out (the item says which). **Test** says
+*needs sign-in* apart from a server it could not reach.
+
+**Sign out** ends the login's use, not just its display. The tokens are deleted here first, so no
+new turn starts with them; a turn already running has its next call to that server refused, in
+words and uncounted, while the rest of its work goes on (a Claude session also has the server
+taken out of it); and the provider is asked to revoke the login (RFC 7009). The answer says how
+that went, and the card keeps saying it: revoked there, or signed out here only, because the
+provider has no revocation endpoint or could not be reached, in which case the token may stay
+valid at the provider until it expires. Editing the server's url or turning OAuth off drops the
+login the same way (without asking the provider). One login serves every model and account on this machine
 that lists the server; another project's planestro signs in for itself.
 
 A provider that does not register clients by itself needs one made by hand: register an app there

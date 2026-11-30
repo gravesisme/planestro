@@ -67,6 +67,12 @@ browser there with its own code signs nothing in. With one, it checks the `iss` 
 provider sent (RFC 9207), trades the code with the PKCE verifier that never left
 planestro, and stores the tokens. The page it answers carries nothing from the request.
 A sign-in is started and finished only from this machine, never from a paired device.
+Signing out is allowed from a paired device too, since it only takes access away: the
+tokens are deleted here first, a running turn's next call to that server is refused by
+planestro itself, and the provider is asked to revoke the refresh and access tokens
+(RFC 7009). When the provider has no revocation endpoint or does not answer, planestro
+says so on the server's card: the token it no longer holds or uses may still be valid there
+until it expires.
 
 planestro makes the sign-in's requests itself, to addresses the server's own metadata
 names. They must be `https` (loopback `http` only for a server that is itself on loopback)
@@ -184,8 +190,8 @@ don't paste secrets into items. The journal stays on this machine: it is ignored
 token-shaped strings (GitHub, Anthropic/OpenAI, Slack, AWS keys, bearer headers) are redacted
 before a line is written. An MCP server's OAuth login (access and refresh tokens, the
 registered client) is kept in plain text in `planestro.local.yml`, like the API keys beside
-it: anyone who can read that file as you can use the login until you sign out at the
-provider. It is never returned by the API, shown in Settings, logged, journaled or put in a
+it: anyone who can read that file as you can use the login until you sign out (which
+revokes it at a provider that supports revocation). It is never returned by the API, shown in Settings, logged, journaled or put in a
 prompt, and that file is on the list workers may not read. Nothing is sent anywhere you did not configure: see
 [What planestro sends](docs/what-planestro-sends.md).
 

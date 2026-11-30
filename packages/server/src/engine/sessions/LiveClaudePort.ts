@@ -121,7 +121,7 @@ export class LiveClaudePort implements ClaudePort {
       }
       // A call to a server that signs in (#526): its login is made current first, in code, before the call is judged or counted.
       const signedIn = mcpServerOf(toolName);
-      if (signedIn && o.mcpLogins?.[signedIn]) { const ended = await keepLogin(signedIn); if (ended) return { behavior: 'deny', message: ended }; }
+      if (signedIn && o.mcpLogins?.[signedIn]) { const ended = await keepLogin(signedIn); if (ended) return { behavior: 'deny', message: o.mcpRefusal?.(toolName) ?? ended }; }
       const decision = await o.onPermission({ tool: toolName, input });
       if (decision.action === 'allow') return { behavior: 'allow', updatedInput: input };
       if (decision.action === 'deny') return { behavior: 'deny', message: decision.message };
@@ -138,7 +138,7 @@ export class LiveClaudePort implements ClaudePort {
         ...resumed.options,
         // The secret-file deny list (#227) before anything else: allow rules and the CLI's own approvals never reach canUseTool.
         // What ran without a park is counted from the tool calls that ran (#203): the SDK's own approvals never reach canUseTool.
-        hooks: { ...(resumed.options.hooks as object | undefined), PreToolUse: [{ hooks: [secretHook(o.cwd, { dirs: o.secretDirs, env: Object.keys(o.env ?? {}) }, (id) => ran.refused(id)), ran.started()] }], PostToolUse: [{ hooks: [ran.hook(), ...mcpEnded, ...(o.tools.run_heavy && o.phase !== 'plan' ? [longRunHook()] : [])] }], PostToolUseFailure: [{ hooks: [ran.hook(), ...mcpEnded] }] },
+        hooks: { ...(resumed.options.hooks as object | undefined), PreToolUse: [{ hooks: [secretHook(o.cwd, { dirs: o.secretDirs, env: Object.keys(o.env ?? {}) }, (id) => ran.refused(id)), ...(o.mcpRefusal ? [endedLoginHook(o.mcpRefusal, (id, server) => { ran.refused(id); void keepLogin(server); })] : []), ran.started()] }], PostToolUse: [{ hooks: [ran.hook(), ...mcpEnded, ...(o.tools.run_heavy && o.phase !== 'plan' ? [longRunHook()] : [])] }], PostToolUseFailure: [{ hooks: [ran.hook(), ...mcpEnded] }] },
         // The model's own servers ride along; their tools are not allow-listed, so every call reaches canUseTool and the engine's count.
         mcpServers: { planestro, ...(o.mcpServers ?? {}) } as any, strictMcpConfig: true, settingSources: ['project'],
         allowedTools: allow.rules,
@@ -193,30 +193,53 @@ export function longRunHook(): HookCallback {
 }
 
 /**
+ * A call to a server whose login ended under the turn is refused before the CLI reads a permission rule (#526): hooks
+ * run for every call, so an allow rule that would skip `canUseTool` lets nothing through on a login the user signed
+ * out. The judgment is the engine's (`mcpRefusal`: it says it in Activity once and counts nothing); `onDeny` is told the
+ * call and its server, so the port can also take the server out of the live session.
+ */
+export function endedLoginHook(refusal: NonNullable<TurnOptions['mcpRefusal']>, onDeny?: (toolUseId: string, server: string) => void): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== 'PreToolUse' || !input.tool_name.startsWith('mcp__') || input.tool_name.startsWith('mcp__planestro__')) return { continue: true };
+    const why = refusal(input.tool_name);
+    if (!why) return { continue: true };
+    onDeny?.(input.tool_use_id, mcpServerOf(input.tool_name) ?? '');
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } };
+  };
+}
+
+/**
  * Keeps the logins of a turn's OAuth servers current while it runs (#526). The CLI holds each server's token as a fixed
  * `Authorization` header, so before a call to such a server: a token about to end is renewed (the engine's `McpLogin`,
  * never the model), and when the store's token is no longer the one the CLI was handed (this renewal, or another
  * turn's) the servers are handed over again with it (`setMcpServers`; planestro's own in-process server is the same
- * instance and stays connected). Answers undefined when the call may go, else what to tell the worker: the login is
- * over, or could not be handed over. One at a time, so two calls never hand over twice. Read from the SDK's contract,
- * not exercised against a live CLI: a hand-over that does not take leaves the call to fail with the server's own 401.
+ * instance and stays connected). A server whose login is gone (signed out, lapsed) is taken out of the session, so the
+ * CLI no longer holds its header; that is belt and braces, the refusal of its calls is the engine's. Answers undefined
+ * when the call may go, else what to tell the worker: the login is over, or could not be handed over. One at a time,
+ * so two calls never hand over twice. Read from the SDK's contract, not exercised against a live CLI: a hand-over
+ * that does not take leaves the call to fail with the server's own 401.
  */
 export function loginKeeper(o: Pick<TurnOptions, 'mcpServers' | 'mcpLogins'>, setServers: (servers: Record<string, McpServerSpec>) => Promise<{ errors?: Record<string, string> }>): (server: string) => Promise<string | undefined> {
-  const servers: Record<string, McpServerSpec> = { ...(o.mcpServers ?? {}) };
-  const handed = (name: string) => { const s = servers[name]; return s && s.type === 'http' ? s.headers?.Authorization : undefined; };
+  const specs: Record<string, McpServerSpec> = { ...(o.mcpServers ?? {}) };
+  // What the session holds now: each server as it was last handed over; one taken out is absent.
+  let live: Record<string, McpServerSpec> = { ...specs };
+  const handed = (name: string) => { const s = live[name]; return s && s.type === 'http' ? s.headers?.Authorization : undefined; };
   let last: Promise<unknown> = Promise.resolve();
   const keep = async (name: string): Promise<string | undefined> => {
-    const login = o.mcpLogins?.[name], spec = servers[name];
+    const login = o.mcpLogins?.[name], spec = specs[name];
     if (!login || !spec || spec.type !== 'http') return undefined;
-    if (login.endsWithin(RENEW_BEFORE_MS)) { const ended = await login.renew(); if (ended) return ended; }
+    if (login.authorization() && login.endsWithin(RENEW_BEFORE_MS)) { const ended = await login.renew(); if (ended && login.authorization()) return ended; }
     const now = login.authorization();
-    if (!now) return loginEnded(name, 'it was signed out');
+    if (!now) {
+      if (name in live) { const { [name]: _gone, ...rest } = live; try { await setServers(rest); live = rest; } catch { /* the engine refuses its calls either way */ } }
+      return loginEnded(name, 'it is not signed in');
+    }
     if (now === handed(name)) return undefined;
-    const next = { ...servers, [name]: { ...spec, headers: { ...spec.headers, Authorization: now } } };
+    const next = { ...live, [name]: { ...spec, headers: { ...spec.headers, Authorization: now } } };
     try {
       const r = await setServers(next);
       if (r.errors?.[name]) return `planestro renewed ${name}'s login but the session could not reconnect to it (${r.errors[name].replace(/\s+/g, ' ').slice(0, 200)}). This call was not made and not counted. Try once more; if it says this again, end your turn: the next one starts with the renewed login.`;
-      servers[name] = next[name];
+      live = next;
       return undefined;
     } catch (e) { return `planestro renewed ${name}'s login but could not hand it to this session (${String((e as Error).message ?? e).replace(/\s+/g, ' ').slice(0, 200)}). This call was not made and not counted. End your turn: the next one starts with the renewed login.`; }
   };

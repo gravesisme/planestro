@@ -201,7 +201,8 @@ export const api = {
   testMcpServer: (name: string) => req<McpTestResult>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/test`),
   /** Start an OAuth sign-in (#526, this machine only): the provider's page to open; it sends the browser back to planestro. */
   signInMcpServer: (name: string) => req<{ url: string; expires_at: string }>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/sign-in`),
-  signOutMcpServer: (name: string) => req<{ local: LocalConfig }>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/sign-out`),
+  /** Sign out (#526): the login is deleted here at once; `said` tells whether the provider revoked it too. */
+  signOutMcpServer: (name: string) => req<{ local: LocalConfig; revoked: 'yes' | 'no_endpoint' | 'failed'; said: string }>('POST', `/api/config/mcp-servers/${encodeURIComponent(name)}/sign-out`),
   mcpImportCandidates: () => req<{ candidates: McpImportCandidate[] }>('GET', '/api/config/mcp-servers/import'),
   importMcpServers: (pick?: string[]) => req<{ local: LocalConfig; added: string[]; needs_sign_in: string[] }>('POST', '/api/config/mcp-servers/import', { pick }),
   pairingCode: () => req<PairingCode>('POST', '/api/pairing/code'),

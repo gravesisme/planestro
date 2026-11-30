@@ -12,10 +12,10 @@ export interface FakeProvider {
   /** `http://127.0.0.1:<port>`: the MCP server is at `/mcp`, an open one (no login) at `/open`, the authorization server's issuer at `/as`. */
   base: string; mcp: string; open: string; issuer: string;
   /** What it was asked, by kind. */
-  hits: { register: number; authorize: Record<string, string>[]; token: Record<string, string>[]; metadata: string[]; mcp: { method: string; auth?: string }[]; calls: number };
+  hits: { register: number; revoke: Record<string, string>[]; authorize: Record<string, string>[]; token: Record<string, string>[]; metadata: string[]; mcp: { method: string; auth?: string }[]; calls: number };
   clients: Map<string, { redirect_uris: string[]; body: Record<string, unknown> }>;
   /** Knobs: no registration endpoint, a token endpoint that fails with a status, whether `iss` is sent back, the token lifetime. */
-  opts: { registration: boolean; tokenStatus?: number; iss: boolean | string; expiresIn?: number; refreshTokens: boolean; pkceInMetadata: boolean; issuerInMetadata?: string };
+  opts: { registration: boolean; /** A revocation endpoint (RFC 7009) in the metadata; `revocationStatus` makes it fail. */ revocation: boolean; revocationStatus?: number; tokenStatus?: number; iss: boolean | string; expiresIn?: number; refreshTokens: boolean; pkceInMetadata: boolean; issuerInMetadata?: string };
   /** The user at the provider's page, approving: checks the request as a provider would and answers where the browser is sent back. */
   approve(authorizationUrl: string): URL;
   /** Every access token stops working (the refresh tokens too with `all`): the login was revoked at the provider. */
@@ -29,7 +29,7 @@ const body = (req: IncomingMessage) => new Promise<string>((done) => { let b = '
 
 export async function fakeProvider(): Promise<FakeProvider> {
   const access = new Set<string>(), refresh = new Map<string, { clientId: string; resource: string | null }>(), codes = new Map<string, Code>(), secrets = new Map<string, string>();
-  const p = { hits: { register: 0, authorize: [], token: [], metadata: [], mcp: [], calls: 0 }, clients: new Map(), opts: { registration: true, iss: true, refreshTokens: true, pkceInMetadata: true } } as unknown as FakeProvider;
+  const p = { hits: { register: 0, revoke: [], authorize: [], token: [], metadata: [], mcp: [], calls: 0 }, clients: new Map(), opts: { registration: true, revocation: true, iss: true, refreshTokens: true, pkceInMetadata: true } } as unknown as FakeProvider;
   const mint = (clientId: string, resource: string | null) => {
     const a = `at-${randomBytes(12).toString('hex')}`; access.add(a);
     const r = p.opts.refreshTokens ? `rt-${randomBytes(12).toString('hex')}` : undefined;
@@ -42,7 +42,7 @@ export async function fakeProvider(): Promise<FakeProvider> {
     if (url.pathname === '/.well-known/oauth-protected-resource/mcp') { p.hits.metadata.push('resource'); return json(200, { resource: p.mcp, authorization_servers: [p.issuer], scopes_supported: ['songs', 'library'] }); }
     if (url.pathname === '/.well-known/oauth-authorization-server/as') {
       p.hits.metadata.push('server');
-      return json(200, { issuer: p.opts.issuerInMetadata ?? p.issuer, authorization_endpoint: `${p.issuer}/authorize`, token_endpoint: `${p.issuer}/token`, ...(p.opts.registration ? { registration_endpoint: `${p.issuer}/register` } : {}),
+      return json(200, { issuer: p.opts.issuerInMetadata ?? p.issuer, authorization_endpoint: `${p.issuer}/authorize`, token_endpoint: `${p.issuer}/token`, ...(p.opts.registration ? { registration_endpoint: `${p.issuer}/register` } : {}), ...(p.opts.revocation ? { revocation_endpoint: `${p.issuer}/revoke` } : {}),
         response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['none', 'client_secret_post'], scopes_supported: ['songs', 'library', 'offline_access'],
         ...(p.opts.pkceInMetadata ? { code_challenge_methods_supported: ['S256'] } : {}), ...(p.opts.iss === true ? { authorization_response_iss_parameter_supported: true } : {}) });
     }
@@ -56,6 +56,14 @@ export async function fakeProvider(): Promise<FakeProvider> {
     // The provider's page, for a real browser: it approves at once and sends the browser back, as `approve` does for a test.
     if (url.pathname === '/as/authorize' && req.method === 'GET') {
       try { res.writeHead(302, { location: p.approve(url.href).href }); return res.end(); } catch (e) { res.writeHead(400, { 'content-type': 'text/plain' }); return res.end((e as Error).message); }
+    }
+    // RFC 7009: revoking a refresh token ends its grant, access tokens and all (one user, one grant per token here).
+    if (url.pathname === '/as/revoke' && req.method === 'POST') {
+      const f = Object.fromEntries(new URLSearchParams(await body(req)));
+      p.hits.revoke.push(f);
+      if (p.opts.revocationStatus) { res.writeHead(p.opts.revocationStatus); return res.end(); }
+      if (refresh.delete(f.token)) access.clear(); else access.delete(f.token);
+      res.writeHead(200); return res.end();
     }
     if (url.pathname === '/as/token' && req.method === 'POST') {
       const f = Object.fromEntries(new URLSearchParams(await body(req)));

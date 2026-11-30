@@ -387,9 +387,13 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   discovery from the 401 (RFC 9728 / 8414), https endpoints only, issuer and PKCE (S256) checked, `state`, `resource`, and a callback at `OAUTH_CALLBACK_PATH`,
   the guard's one cross-site exception (`oauthCallbackNavigation`: that GET as a top-level navigation; single-use `state`, ten minutes, `iss` checked).
   No turn waits on a sign-in: `mcpTurnAuth` renews the login in code as an implement or fix turn starts and a login that is missing or refused blocks `mcp_auth`
-  (to the user: no tool signs in), never a session without the server. Claude gets the token as the server's `Authorization` header and a renewed one before the
+  (never triaged: no tool signs in), its turn kept in `pending_turn`, never a session without the server. A finished sign-in is the evidence: `Engine.mcpSignedIn`
+  unblocks every item stopped on that server, but for one whose model names another that is still signed out (a new `BLOCKED (mcp_auth)` line says which). Claude gets the token as the server's `Authorization` header and a renewed one before the
   call that needs it (`loginKeeper` → `setMcpServers`); the app-server bridge sends it itself (`McpLogin.fetch`, renewing on a 401). One renewal per server at a
   time; a refused one ends the login (`lapsed`), an unreachable authorization server does not. `agent_sessions.mcp` holds names, so a renewed token moves nothing.
+  Sign-out deletes the login first, then asks the provider to revoke it (RFC 7009, best effort, the outcome said and kept in `lapsed`). A call on a login that
+  ended under a turn (signed out, lapsed, the server edited) is refused by the engine before it is made or counted (`mcpRefusal`: `onPermission`, and Claude's
+  PreToolUse `endedLoginHook`, so no allow rule passes it), said once in Activity; the turn goes on, and `loginKeeper` takes the server out of a Claude session.
   Test answers `needs_sign_in` apart from unreachable; Import asks a header-less HTTP server once and marks one that answers 401.
 - Schema changes go through `packages/server/src/migrations` and bump
   `SCHEMA_VERSION`; a newer data dir opens read-only.

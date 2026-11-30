@@ -9,10 +9,10 @@ import { MockEngine } from '../src/engine/MockEngine.ts';
 import { apiRoutes } from '../src/routes/api.ts';
 import { publicLocal, stateView } from '../src/routes/views.ts';
 import { allowedHosts, requestGuard, OAUTH_CALLBACK_PATH } from '../src/guard.ts';
-import { McpSignIns, mcpOAuthRoutes, mcpTurnAuth, mcpLogin, redirectUriFor, SIGN_IN_TTL_MS, FRESH_FOR_MS } from '../src/mcpOAuth.ts';
+import { McpSignIns, mcpOAuthRoutes, mcpTurnAuth, mcpLogin, redirectUriFor, signOut, SIGN_IN_TTL_MS, FRESH_FOR_MS } from '../src/mcpOAuth.ts';
 import { importCandidates, importMcpServers, putMcpServer, testMcpServer } from '../src/mcpServers.ts';
 import { externalTools } from '../src/engine/sessions/externalTools.ts';
-import { loginKeeper } from '../src/engine/sessions/LiveClaudePort.ts';
+import { endedLoginHook, loginKeeper } from '../src/engine/sessions/LiveClaudePort.ts';
 import type { McpServerSpec, TurnOptions } from '../src/engine/ports.ts';
 import { makeFixture } from './helpers.ts';
 import { fakeProvider, type FakeProvider } from './fakeOAuth.ts';
@@ -326,6 +326,73 @@ describe('a signed-in server for a turn (#526)', () => {
   });
 });
 
+describe('signing out ends the login, here and at the provider (#526)', () => {
+  const ask = (token: string) => fetch(provider.mcp, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }).then((r) => r.status);
+
+  it('deletes the login first, then revokes the refresh token and the access token at the provider (RFC 7009)', async () => {
+    addSuno();
+    const { app, signIn } = serve();
+    await signIn();
+    const was = oauthOf().tokens!;
+    expect(await ask(was.access_token)).toBe(200);
+    // From a paired device too (a proxy's request): signing out only takes a capability away.
+    const r = await app.request('/api/config/mcp-servers/suno/sign-out', { method: 'POST', headers: { host: 'localhost:4300', 'x-forwarded-for': '192.168.1.20' } });
+    const body = await r.text(); const said = JSON.parse(body) as { revoked: string; said: string };
+    expect(r.status).toBe(200);
+    expect(said).toMatchObject({ revoked: 'yes', said: `suno is signed out, and its login is revoked at ${new URL(provider.base).host}.` });
+    for (const secret of [was.access_token, was.refresh_token!]) expect(body).not.toContain(secret);
+    expect(oauthOf().tokens).toBeUndefined();
+    expect(oauthOf().lapsed).toContain('it was signed out (and revoked at');
+    expect(oauthOf().registration).toBeDefined();
+    expect(provider.hits.revoke).toEqual([{ token: was.refresh_token, token_type_hint: 'refresh_token', client_id: was.client_id }, { token: was.access_token, token_type_hint: 'access_token', client_id: was.client_id }]);
+    // The provider no longer takes the old token, nor renews from the old refresh token.
+    expect(await ask(was.access_token)).toBe(401);
+    expect(await mcpTurnAuth(store, 'suno', { network: true })).toEqual({ needs: expect.stringContaining('it was signed out') });
+    // Signing out twice says so, and asks nobody.
+    expect(await signOut(store, 'suno')).toMatchObject({ said: 'suno was not signed in.' });
+    expect(provider.hits.revoke.length).toBe(2);
+  });
+
+  it('a provider that cannot revoke is said plainly, on the answer and on the card: the login is gone here either way', async () => {
+    addSuno();
+    await serve().signIn();
+    provider.opts.revocation = false;
+    const none = await signOut(store, 'suno');
+    expect(none).toMatchObject({ revoked: 'no_endpoint', said: expect.stringMatching(/suno is signed out here; 127\.0\.0\.1:\d+ has no revocation endpoint, so the token may stay valid there until it expires\./) });
+    expect(oauthOf().tokens).toBeUndefined();
+    expect(oauthOf().lapsed).toMatch(/signed out here; .* has no revocation endpoint, so the token may stay valid there until it expires/);
+    expect(JSON.stringify(publicLocal(store.local).mcp_servers.suno.oauth)).toContain('no revocation endpoint');
+    expect(provider.hits.revoke).toEqual([]);
+    // The endpoint is there and fails: the same, with what it answered.
+    provider.opts.revocation = true; provider.opts.revocationStatus = 503;
+    await serve().signIn();
+    const was = oauthOf().tokens!;
+    const failed = await signOut(store, 'suno');
+    expect(failed).toMatchObject({ revoked: 'failed', said: expect.stringContaining('could not be asked to revoke the login (it answered 503), so the token may stay valid there until it expires') });
+    expect(JSON.stringify(failed)).not.toContain(was.refresh_token);
+    expect(oauthOf().tokens).toBeUndefined();
+    expect(oauthOf().lapsed).toContain('could not be asked to revoke it');
+    // A client with a secret authenticates the revocation as it does the token request.
+    provider.opts.revocationStatus = undefined;
+    provider.preRegister('app-123', REDIRECT, 'app-secret-xyz');
+    putMcpServer(store, 'suno', { oauth: { client_id: 'app-123', client_secret: 'app-secret-xyz' } });
+    await serve().signIn();
+    expect(await signOut(store, 'suno')).toMatchObject({ revoked: 'yes' });
+    expect(provider.hits.revoke.at(-1)).toMatchObject({ client_id: 'app-123', client_secret: 'app-secret-xyz' });
+  });
+
+  it('a Claude session: a call on an ended login is refused by the hook before any permission rule is read', async () => {
+    const refused: string[] = [];
+    const hook = endedLoginHook((tool) => (tool.startsWith('mcp__suno__') ? 'suno was signed out' : undefined), (id, server) => refused.push(`${id}:${server}`));
+    const pre = (tool_name: string) => hook({ hook_event_name: 'PreToolUse', tool_name, tool_input: {}, tool_use_id: 'tu-1' } as never, 'tu-1', { signal: new AbortController().signal });
+    expect(await pre('mcp__suno__make_song')).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'suno was signed out' } });
+    expect(refused).toEqual(['tu-1:suno']);
+    expect(await pre('mcp__sounds__make')).toEqual({ continue: true });
+    expect(await pre('Bash')).toEqual({ continue: true });
+    expect(await pre('mcp__planestro__report_done')).toEqual({ continue: true });
+  });
+});
+
 describe('handing the login to the runners (#526)', () => {
   const turn = (extra: Partial<TurnOptions> = {}) => ({ phase: 'implement', onPermission: async () => ({ action: 'allow' }), ...extra }) as unknown as TurnOptions;
 
@@ -354,7 +421,7 @@ describe('handing the login to the runners (#526)', () => {
       expect(provider.hits.calls).toBe(3);
       // Revoked for good: the call fails in words, is not counted as lost, and the login is over for the next turn.
       provider.revoke(true);
-      await expect(bridge.tools[0].handler({ prompt: 'a fourth' })).rejects.toThrow(/suno's login ended during this turn and could not be renewed.*needs signing in again \(Settings → MCP servers\)/);
+      await expect(bridge.tools[0].handler({ prompt: 'a fourth' })).rejects.toThrow(/suno's login ended during this turn \(the server refused it \(401\)\)\. It needs signing in again \(Settings → MCP servers\)/);
       expect(settled.at(-1)).toMatchObject({ ok: false, error: expect.stringContaining('needs signing in again') });
       expect(settled.at(-1)!.lost).toBeUndefined();
       expect(provider.hits.calls).toBe(3);
@@ -385,13 +452,20 @@ describe('handing the login to the runners (#526)', () => {
     expect(await keep('suno')).toBeUndefined();
     expect((handed.at(-1)!.suno as { headers: Record<string, string> }).headers.Authorization).toBe(`Bearer ${oauthOf().tokens!.access_token}`);
     expect(handed.length).toBe(2);
-    // The login is over: the call is refused in words before it is judged or counted.
+    // The login is over: the call is refused in words before it is judged or counted, and the server is taken out of the
+    // session, so the CLI no longer holds its header (once: a second call hands nothing over).
     age(60_000, 30_000);
     provider.revoke(true);
-    expect(await keep('suno')).toMatch(/suno's login ended during this turn and could not be renewed \(its authorization server refused to renew the login \(invalid_grant\)\)\. It needs signing in again/);
-    expect(handed.length).toBe(2);
-    // A hand-over the session did not take is said, not hidden.
+    expect(await keep('suno')).toMatch(/suno's login ended during this turn \(it is not signed in\)\. It needs signing in again/);
+    expect(handed.length).toBe(3);
+    expect(handed.at(-1)).toEqual({ sounds: servers.sounds });
+    expect(await keep('suno')).toContain('login ended');
+    expect(handed.length).toBe(3);
+    // Signed in again under the same turn: the server comes back with the new header.
     await serve().signIn();
+    expect(await keep('suno')).toBeUndefined();
+    expect(handed.at(-1)).toEqual({ sounds: servers.sounds, suno: { type: 'http', url: provider.mcp, headers: { Authorization: `Bearer ${oauthOf().tokens!.access_token}`, 'x-team': 'hh' } } });
+    // A hand-over the session did not take is said, not hidden.
     const failing = loginKeeper({ mcpServers: servers, mcpLogins: { suno: mcpLogin(store, 'suno') } }, async () => ({ errors: { suno: 'connect ECONNREFUSED' } }));
     expect(await failing('suno')).toContain('could not reconnect to it (connect ECONNREFUSED)');
   });

@@ -99,7 +99,7 @@ export async function startServer(o: ServeOptions) {
   app.use('*', pairingGuard(pairing, (l, m) => log(l, m)));
   pairingRoutes(app, pairing, { host, port });
   // Worker MCP servers that sign in with OAuth (#526): Settings starts one, the provider sends the browser back here.
-  mcpOAuthRoutes(app, store, new McpSignIns(store), { host, port }, publicLocal);
+  mcpOAuthRoutes(app, store, new McpSignIns(store), { host, port }, publicLocal, { onSignedIn: (name) => engine.mcpSignedIn?.(name) });
   // The API's JSON only (the state payload runs to megabytes, too slow for a phone on slow Wi-Fi); never /ws or /mcp's streams.
   app.use('/api/*', compress({ contentTypeFilter: /^application\/json/ }));
   app.route('/api', apiRoutes(store, engine, consoles));

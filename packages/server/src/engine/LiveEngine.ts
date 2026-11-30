@@ -1,3 +1,4 @@
+import { isOAuth, signInNeeded } from '../mcpOAuth.ts';
 import { closesLine } from './issueImport.ts';
 import { itemModelSwitchOps } from '../providerSwitch.ts';
 import { join, relative, isAbsolute, extname, basename, matchesGlob } from 'node:path';
@@ -2492,6 +2493,13 @@ export class LiveEngine implements Engine {
     // A stop that is planestro's own (a server-side git or gh failure, a restart mid-op) is retried the
     // same way with a message too: the session can't fix it, and resuming it cost a turn and a re-block (#211).
     const engineStop = LiveEngine.engineStop(fm);
+    // A stop for an MCP sign-in (#526) kept the turn it stopped (`pending_turn`): with no new instruction, clearing the stop
+    // is all there is to do. The saved turn starts by itself on the next pass, or when a pause or a usage guard lifts.
+    if (!message && fm.blocked && fm.blocked_reason === 'mcp_auth' && fm.op_data?.pending_turn && !this.busyWith(id)) {
+      this.store.mutateItem(id, [{ unset: ['blocked', 'blocked_reason', 'awaiting', 'awaiting_data', 'triage'] }, { activity: { actor: by === 'engine' ? 'app' : by, text: `unblocked${by === 'engine' ? ' (its MCP server is signed in)' : ''}: the turn that was stopped starts by itself${this.guards.paused ? ' once automation is resumed' : ''}` } }], by, { commit: `${id}: unblock (mcp_auth)` });
+      this.poke();
+      return;
+    }
     // A rebase left stopped for a session that is no longer coming to it (HH-532) is aborted: the item goes on from its branch as it was.
     if (fm.op_data?.rebase_continue && !fm.op_data?.pending_turn && !this.busyWith(id)) await this.baseSync.dropHeldRebase(id, 'unblocked');
     if ((!message || (engineStop && !opts.fresh)) && !opts.retried && fm.blocked && !this.busyWith(id)) {
@@ -2508,6 +2516,28 @@ export class LiveEngine implements Engine {
     // five minutes later; with a message, or a retry that declined, clearing the flag alone left it MERGED until then.
     else if (fm.status === 'MERGED') this.runJob(id, () => this.cleanupReconcile.cleanup(id));
     else void this.tick();
+  }
+
+  /**
+   * An MCP server was signed in (#526): the evidence an `mcp_auth` stop waited for. Every item stopped on it whose model
+   * lists that server goes on, by the engine's own unblock (the turn it stopped is saved, and starts when the pause and
+   * the guards allow). One a person has taken over is left to them (taking over cleared its stop and its saved turn), and one whose model lists another server that still
+   * has no login stays stopped, saying which. Read from the store alone: the turn's own start renews and proves the login.
+   */
+  mcpSignedIn(server: string): void {
+    for (const item of this.store.listItems()) {
+      const fm = item.file.frontmatter;
+      if (!fm.blocked || fm.blocked_reason !== 'mcp_auth') continue;
+      const def = findModel(this.store.config, fm.implementer);
+      if (!def?.mcp.includes(server)) continue;
+      const say = (text: string) => this.store.mutateItem(item.id, [{ activity: { actor: 'app', text } }], 'engine');
+      // A take-over clears the stop itself, so none should be here; if one is, it is the person's.
+      if (fm.taken_over) continue;
+      const waiting = def.mcp.flatMap((name) => { const spec = this.store.local.mcp_servers[name]; const why = isOAuth(spec) ? signInNeeded(spec) : undefined; return why ? [{ name, why }] : []; });
+      // The newest BLOCKED line is the reason the item page shows: it now names the server that is still missing.
+      if (waiting.length) { say(`BLOCKED (mcp_auth): ${waiting[0].name} needs signing in: Settings → MCP servers (${waiting[0].why}). ${server} is signed in now; ${def.label} names ${waiting.map((w) => w.name).join(' and ')} too, so no session was started without ${waiting.length > 1 ? 'them' : 'it'}.`); continue; }
+      void this.unblock(item.id, undefined, 'engine').catch((e) => this.note('error', `${item.id}: could not unblock after ${server} was signed in: ${(e as Error).message}`));
+    }
   }
 
   /** One file over `review.max_file_bytes` stops the item before a pull request carries it anywhere. */

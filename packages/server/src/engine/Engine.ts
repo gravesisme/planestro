@@ -104,5 +104,7 @@ export interface Engine {
   observe?(e: ServerEvent): void;
   /** A client heartbeat (on input, at most once a minute): someone is using planestro now. */
   clientActive?(): void;
+  /** An MCP server's OAuth sign-in finished (#526): items stopped as `mcp_auth` on it go on. */
+  mcpSignedIn?(server: string): void;
   log: ServerEvent[];
 }
