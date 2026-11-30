@@ -14,7 +14,7 @@ import { secretsNamedIn } from './secrets.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { NeedsYouWatch, type Wait } from './needsYou.ts';
 import { auditSlotDue, runEfficiencyAudit } from './efficiencyAudit.ts';
-import { runnerStatusText, stallWords, type RunnerStall } from './runners.ts';
+import { stallWords, type RunnerStall } from './runners.ts';
 import { HeavyLock, ciOnSharedHost, heavyVerdict, heavyRejection, took, type HeavyVerdict } from './heavyRuns.ts';
 import type { ReviewImage, ReviewDiff, UndoTurnPreview } from './Engine.ts';
 import { ReviewUndo } from './reviewUndo.ts';
@@ -1440,7 +1440,7 @@ export class LiveEngine implements Engine {
     if (!this.store.config.code_repo.github) return 'not available: code_repo.github is not configured, so there are no GitHub runners to read';
     try {
       const r = await this.readRunners();
-      return r ? runnerStatusText(r.report, this.github, r.at) : 'not available: this planestro cannot read runners';
+      return r ? this.ciWatch.runnersSaid(r) : 'not available: this planestro cannot read runners';
     } catch (e) { return `not available: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`; }
   }
 

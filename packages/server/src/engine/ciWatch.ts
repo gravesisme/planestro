@@ -4,7 +4,7 @@ import type { Ports, TurnPhase, CiQueue, RunnerReport } from './ports.ts';
 import type { BaseSync } from './baseSync.ts';
 import { findWorkflow, infraPatternIn, prSkippedByPaths } from './ciFilters.ts';
 import { TRANSIENT } from './transient.ts';
-import { runnerStatusText, stallOf, recovered, stallWords, LabelProgress, type Quiet, type RunnerStall } from './runners.ts';
+import { runnerStatusText, stallOf, recovered, stallWords, capacityNotes, labelOf, LabelProgress, type Quiet, type RunnerStall } from './runners.ts';
 import { recordCiResult } from '../concurrency.ts';
 
 /**
@@ -419,7 +419,15 @@ export class CiWatch {
     return r;
   }
   /** A label with every runner busy is a stall only once nothing has started or finished on it for longer than a job may run (ci.timeout_min). */
-  private quiet(): Quiet { const now = this.ciNow(); return { quietMin: (label) => this.progress.quietMin(label, now), windowMin: this.ctx.store.config.ci.timeout_min }; }
+  private quiet(): Quiet { const now = this.ciNow(); return { quietMin: (label) => this.progress.quietMin(label, now), startedMin: (label) => this.progress.startedMin(label, now), windowMin: this.ctx.store.config.ci.timeout_min }; }
+  /** The runners as runner_status, runners_busy and the runner_stalled wake say them: a label a job started on inside the window is never OFFLINE (#596). */
+  runnersSaid(r: { report: RunnerReport; at: string }): string { this.progress.observe(r.report, this.ciNow()); return runnerStatusText(r.report, this.ctx.github, r.at, this.quiet()); }
+  /** Some of the runners the run's jobs wait for are offline while another works (#596): said beside the queue, never as a stall. */
+  private async capacityNote(runId: number | undefined): Promise<string> {
+    const r = runId ? await this.readRunners() : undefined;
+    const labels = new Set(r?.report.jobs.filter((j) => j.runId === runId).map((j) => labelOf(j.labels)));
+    return [...labels].flatMap((l) => capacityNotes(r!.report, l)).map((c) => `; ${c}`).join('');
+  }
   /** The marker an item carries while it waits on a stalled label; one already woken for that label joins it without a wake of its own. */
   stallMark(stall: RunnerStall): RunnerStall & { at: string; woken?: boolean } {
     const woken = this.runnerStalls().some((g) => g.label === stall.label && g.woken);
@@ -471,7 +479,7 @@ export class CiWatch {
         this.ctx.note('warn', `${said}: ${g.items.join(', ')} are waiting on it`);
         this.ctx.wakeOrchestrator('runner_stalled', undefined, {
           runner: `${said}: ${g.items.join(', ')} ${g.items.length === 1 ? 'is' : 'are'} waiting on it (${blocked} blocked ci_timeout, ${g.items.length - blocked} still waiting for a runner)`,
-          runners: r ? runnerStatusText(r.report, this.ctx.github, r.at) : '(could not read the runners)',
+          runners: r ? this.runnersSaid(r) : '(could not read the runners)',
           policy: 'One signal for every item waiting on this runner label, instead of a triage each. Do not re-run or retry them one by one: once a runner for it takes a job again, planestro sends the blocked ones back to waiting for CI by itself. Judge what the runner needs (a machine asleep or offline, a billing block, a job hung on a busy runner) from runner_status; if it needs a person, ask the user once (ask_user) for all of them.',
         });
       }
@@ -603,7 +611,7 @@ export class CiWatch {
         if (elapsedMin >= 30 && elapsedMin - queueNoted >= 60) {
           queueNoted = elapsedMin;
           const q = await this.ctx.refreshCiQueue();
-          this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `CI run for ${sha.slice(0, 7)} has waited ${Math.round(elapsedMin)} min for a runner${q ? ` (${q.queued} queued, ${q.running} running)` : ''}; it is queued, not failing` } }], 'engine');
+          this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `CI run for ${sha.slice(0, 7)} has waited ${Math.round(elapsedMin)} min for a runner${q ? ` (${q.queued} queued, ${q.running} running)` : ''}; it is queued, not failing${await this.capacityNote(ci.runId)}` } }], 'engine');
         }
       }
       else if (elapsedMin > cfg.timeout_min) return 'timeout';
