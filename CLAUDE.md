@@ -200,7 +200,9 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   a look whose item merged, was taken over or discarded, or whose session started a turn, is ended and what stood is put back.
   `evaluation` (operational) is its memory: the intent (`running`) is persisted before the model is asked, a restart asks once
   more and never a third time, a quiet failure is retried once (#241), and `patch` (the diff's added and removed lines, hashed)
-  makes a rebase-only head no new look; `max_per_item` diffs per item. One capped custom turn on `evaluator.model` (else the
+  makes a rebase-only head no new look; `max_per_item` diffs per item. Beside the Plan it is given what Activity recorded after
+  `plan_approved_at` (`decidedSince`, #610: the user's and the orchestrator's decisions, messages, answers and unblock
+  instructions, newest kept), and a later decision replaces the plan; while a message or `pending_turn` waits it does not look. One capped custom turn on `evaluator.model` (else the
   orchestrator's), Read/Grep/Glob and `report_evaluation` only, no `secret_env`; journaled `evaluation` and one `usage.turn`
   (role `evaluator`, stage `evaluation`), never the item's totals. `wake_on_problem` (off) wakes `evaluation_flagged` once.
 - An item that returns to QUEUED after an icebox/backlog round-trip reuses the

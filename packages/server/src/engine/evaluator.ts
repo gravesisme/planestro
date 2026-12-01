@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { evaluationOn, fenceExternal, modelCapabilities, usageTurnData, isoLocal, getSection, guardKey, USAGE_TURN, REVIEW_FLAG_SEVERITIES, type ItemFrontmatter, type ReviewFlag, type RateLimitSnapshot } from '@planestro/shared';
+import { evaluationOn, fenceExternal, modelCapabilities, usageTurnData, isoLocal, getSection, parseActivity, guardKey, USAGE_TURN, REVIEW_FLAG_SEVERITIES, type ItemFrontmatter, type ReviewFlag, type RateLimitSnapshot, type ItemFile } from '@planestro/shared';
 import type { DataStore, StoredItem, ItemOp } from '../store/DataStore.ts';
 import type { Ports, TurnResult, CustomToolDef, ChangedFile } from './ports.ts';
 import type { Orchestrator } from './orchestrator.ts';
@@ -50,6 +50,37 @@ export function diffFingerprint(files: FileDiff[]): string {
     if (!changed) h.update(`${/^index [0-9a-f]+\.\.([0-9a-f]+)/m.exec(f.diff)?.[1] ?? f.bytes ?? ''}\n${(f.diff.match(/^(?:old|new|deleted file|new file) mode .*$/gm) ?? []).join('\n')}`);
   }
   return h.digest('hex').slice(0, 20);
+}
+
+/** What `decidedSince` gives the session at most; past it the oldest entries are left out, and it says how many. */
+export const MAX_DECIDED_CHARS = 12_000;
+/**
+ * The Activity lines that change what an item asks for after its plan was approved (#610): a decision card's answer, a
+ * message to the session, an answer to its question, an audition's picks, approval notes and the instruction an unblock
+ * carried. Only a person's or the orchestrator's lines count, never the worker's or planestro's own.
+ */
+const DECIDED = /^(?:decided|message(?: queued[^:]*)?|message \(no engine\)|answered|audition picked|approval notes|approved the plan on your behalf|unblocked): \S/;
+const DECIDERS = new Set(['user', 'operator', 'orchestrator']);
+
+/**
+ * What was decided after the plan was approved, read from the item's Activity and never hand-kept (#610): the description
+ * and the Plan are not amended by a decision card, a message or an unblock, so without these the evaluator reports the
+ * user's own changes as beyond scope. Entries from `since` on (all of them when no approval is recorded), oldest first,
+ * within `max` characters: the newest are kept, and `left` counts the older ones left out.
+ */
+export function decidedSince(file: ItemFile, since: string | undefined, max: number = MAX_DECIDED_CHARS): { lines: string[]; left: number } {
+  const from = since ? Date.parse(since) : NaN;
+  const all = parseActivity(file)
+    .filter((e) => DECIDERS.has(e.actor) && DECIDED.test(e.text) && (Number.isNaN(from) || !(Date.parse(e.at) < from)))
+    .map((e) => `- ${e.at} ${e.actor}: ${e.text}`);
+  const lines: string[] = []; let used = 0;
+  for (let i = all.length - 1; i >= 0; i -= 1) {
+    // The newest alone may be longer than the whole budget: it is cut at its end and still given.
+    const line = !lines.length && all[i].length > max ? `${all[i].slice(0, Math.max(0, max - 1))}…` : all[i];
+    if (used + line.length + 1 > max && lines.length) break;
+    lines.unshift(line); used += line.length + 1;
+  }
+  return { lines, left: all.length - lines.length };
 }
 
 /**
@@ -131,6 +162,8 @@ export class Evaluator {
     if (this.ctx.store.derived(item).flavor !== 'worker') return 'it is not a worker item';
     if (!fm.pr || !fm.branch || !fm.worktree || !fm.ci_head_sha) return 'it has no pushed head yet';
     if (fm.op && fm.op !== 'awaiting_ci') return `a step is running on it (${fm.op})`;
+    // An instruction not yet delivered changes the diff once its turn runs: that diff is the one to look at, not this one (#610).
+    if ((fm.op_data?.pending_messages as unknown[] | undefined)?.length || fm.op_data?.pending_turn) return 'an instruction is waiting for its session';
     return undefined;
   }
   /** Read without git: whether the head CI is read for still wants a look (a new head, a retry come due, an intent a restart left). */
@@ -383,14 +416,18 @@ export class Evaluator {
     return undefined;
   }
 
-  /** The prompt from the library (`evaluate-handoff`, the data dir's copy if it has one): the item as every prompt gets it, an imported issue's text fenced (#340), and the diff fenced as data. */
+  /** The prompt from the library (`evaluate-handoff`, the data dir's copy if it has one): the item as every prompt gets it, an imported issue's text fenced (#340), what was decided after approval (#610) and the diff, each fenced as data. */
   private prompt(item: StoredItem, base: string, head7: string, files: FileDiff[], max: number): string {
     const fm = item.file.frontmatter;
     const { text, cut } = boundedDiff(files, max);
+    const decided = decidedSince(item.file, fm.plan_approved_at);
     return this.ctx.store.renderPrompt('evaluate-handoff', item, {
       evaluation: {
         head: head7,
         plan: getSection(item.file, 'Plan').trim() || '(No plan was recorded for this item: judge the diff against the description alone.)',
+        decided: decided.lines.length
+          ? `${fenceExternal(decided.lines.join('\n'), 'the item\'s activity log, as planestro recorded it')}${decided.left ? `\n\n${decided.left} earlier ${decided.left === 1 ? 'entry is' : 'entries are'} left out (the newest are kept).` : ''}`
+          : '(Nothing was decided or sent to the session after the plan was approved.)',
         files: `${files.length} file${files.length === 1 ? '' : 's'} changed:\n${files.slice(0, MAX_FILES).map((f) => `- ${f.change} ${f.path}`).join('\n')}${files.length > MAX_FILES ? `\n- …and ${files.length - MAX_FILES} more` : ''}`,
         diff: fenceExternal(text || '(no text diff)', `git diff origin/${base}...${fm.branch ?? ''}`),
         cut: cut.length ? `The diff above is not whole (it is given up to ${max} characters). Cut or left out, for you to Read in the worktree if a finding depends on them:\n${cut.map((c) => `- ${c}`).join('\n')}` : 'The diff above is whole.',

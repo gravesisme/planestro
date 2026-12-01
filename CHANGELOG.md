@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- The evaluator no longer reports your own later decisions as beyond scope (#610). It is now shown what the item's
+  Activity recorded after the plan was approved (your decision-card answers, messages and audition picks, approval notes,
+  and what the orchestrator told the worker when it unblocked it) and judges the diff against the latest of them; it
+  still reports a diff that goes against one. While a message or a saved turn waits for the session it does not check,
+  since that diff is about to change.
 - MCP budget: a call the server answered with an error is no longer counted (#598): it is handed back, at most as many
   as the cap; a timeout or a lost connection stays counted. The worker is told beside the error, and after 3 failures in
   a row its next call is refused once, in words, so a batch is not sent into the same failure.
