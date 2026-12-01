@@ -477,7 +477,7 @@ function SectionsCtl({ def, value }: { def: SettingDef; value: ReleaseSectionDef
 
 // ---- models
 
-function ModelsCtl({ state }: { state: State }) {
+export function ModelsCtl({ state }: { state: State }) {
   const cfg = state.config;
   const [editing, setEditing] = useState<ModelDef | 'new'>();
   const problems = fallbackProblems(cfg);
@@ -495,10 +495,11 @@ function ModelsCtl({ state }: { state: State }) {
               <h4>{m.label}
                 {m.external ? <span className="chip">external (watched)</span> : out ? <span className="chip warn" title={out.reason}>out until {fmtTime(out.until)}</span> : <span className="chip ok">available</span>}
                 {m.hold_for_review && <span className="chip">holds PRs for your review</span>}
+                {m.user_approves_plans && <span className="chip">you approve its plans</span>}
                 {m.engine_commits && <span className="chip">planestro commits for it</span>}
                 {runner === 'codex' && m.skills && <span className="chip">project skills</span>}
                 {runner === 'codex' && m.native_images && <span className="chip">image tool</span>}
-                {m.mcp.length > 0 && <span className="chip">MCP: {m.mcp.join(', ')}{m.mcp_calls_per_item ? ` (≤${m.mcp_calls_per_item} calls)` : ''}</span>}
+                {m.mcp.length > 0 && <span className="chip">MCP: {m.mcp.join(', ')}{m.user_approves_plans ? ' (your budget per item)' : m.mcp_calls_per_item ? ` (≤${m.mcp_calls_per_item} calls)` : ''}</span>}
               </h4>
               <div className="facts">
                 <span>runner <b>{runner === 'claude' ? 'Claude' : 'Codex'}</b></span>
@@ -506,6 +507,7 @@ function ModelsCtl({ state }: { state: State }) {
                 {runner === 'codex' && <span>effort <b>{m.codex_effort ?? 'model default'}</b> · tier <b>{m.codex_tier ?? 'Codex default'}</b></span>}
                 <span>{canPlan(m) ? 'plans and implements' : m.external ? 'not run by planestro' : 'implements only'}{roles(m) ? ` · ${roles(m)}` : ''}</span>
                 {chain.length > 1 && <span>out of usage → <b>{chain.slice(1).map((x) => x.label).join(' → ')}</b></span>}
+                {m.mcp.length > 0 && !m.user_approves_plans && !m.external && <span>the orchestrator may approve its plans: its {m.mcp.join(', ')} calls need no budget of yours{m.mcp_calls_per_item ? '' : ', and nothing caps them'}</span>}
                 <span className="mono dim">id {m.id}</span>
               </div>
             </div>
@@ -531,6 +533,8 @@ function ModelDialog({ cfg, model, mcpNames, onClose }: { cfg: Config; model?: M
   const runner = m.runner ?? 'claude';
   const fallbacks = cfg.models.filter((x) => x.id !== m.id && (x.runner ?? 'claude') === runner && !x.external);
   const servers = [...new Set([...mcpNames, ...(m.mcp ?? [])])];
+  // A row's first MCP server makes its plans the user's to approve (#612: the spend control of #157), unless they already chose.
+  const tick = (s: string, on: boolean) => set({ mcp: on ? [...(m.mcp ?? []), s] : (m.mcp ?? []).filter((x) => x !== s), ...(on && !(m.mcp ?? []).length && m.user_approves_plans === undefined ? { user_approves_plans: true } : {}) });
   const submit = async () => {
     const id = (m.id ?? '').trim();
     if (!id || !m.label?.trim()) { complain('A model needs an id and a label'); return; }
@@ -560,9 +564,11 @@ function ModelDialog({ cfg, model, mcpNames, onClose }: { cfg: Config; model?: M
         {runner === 'codex' && <label className="check"><input type="checkbox" checked={m.skills ?? false} onChange={(e) => set({ skills: e.target.checked })} /> Give its workers the project's skills <span className="muted">(.claude/skills)</span></label>}
         <label className="check"><input type="checkbox" checked={m.external ?? false} onChange={(e) => set({ external: e.target.checked })} /> External: not run by planestro, its items are only watched</label>
         {(runner === 'claude' || m.codex_transport === 'app-server') && <fieldset><legend className="small muted">MCP servers its sessions get {servers.length ? '' : '(none on this machine: add one under Access → MCP servers)'}</legend>
-          {servers.map((s) => <label key={s} className="check"><input type="checkbox" checked={(m.mcp ?? []).includes(s)} onChange={(e) => set({ mcp: e.target.checked ? [...(m.mcp ?? []), s] : (m.mcp ?? []).filter((x) => x !== s) })} /> {s}</label>)}
+          {servers.map((s) => <label key={s} className="check"><input type="checkbox" checked={(m.mcp ?? []).includes(s)} onChange={(e) => tick(s, e.target.checked)} /> {s}</label>)}
           {(m.mcp ?? []).length > 0 && <label>Calls per item <input type="number" min={1} value={m.mcp_calls_per_item ?? ''} placeholder="no cap" onChange={(e) => set({ mcp_calls_per_item: e.target.value ? Number(e.target.value) : undefined })} /></label>}
+          {(m.mcp ?? []).length > 0 && <p className="small muted" style={{ margin: 0 }}>{m.user_approves_plans ? 'Each item makes only the calls you budget when you approve its plan; none before that.' : `The orchestrator may approve its plans, and an item may make ${m.mcp_calls_per_item ? `up to ${m.mcp_calls_per_item} calls` : 'any number of calls'} with no budget of yours.`}</p>}
         </fieldset>}
+        <label className="check"><input type="checkbox" checked={m.user_approves_plans ?? false} onChange={(e) => set({ user_approves_plans: e.target.checked })} /> <span>Only you approve its plans <span className="muted">(never the orchestrator; with an MCP server, you set each item's call budget then)</span></span></label>
         <div className="row">
           {model && <ActionButton type="button" className="danger" working="Removing…" onAct={() => { if (confirm(`Remove ${model.label}? Only possible while no default, fallback or open item uses it.`)) return act(() => api.removeModel(model.id)).then((r) => r && onClose()); }}>Remove</ActionButton>}
           <span className="grow" /><button type="button" onClick={onClose}>Cancel</button><ActionButton type="submit" className="primary" working="Saving…" onAct={submit}>{model ? 'Save' : 'Add'}</ActionButton>
