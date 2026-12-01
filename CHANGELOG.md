@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Settings → models can set "Only you approve its plans" (#612): the Add and Edit dialogs had no control for
+  `user_approves_plans`, so a row made there for a paid MCP server let the orchestrator approve its plans with no budget
+  of yours. A row's first MCP server now ticks it, the row shows "you approve its plans", and a row with a server but
+  without it says that the orchestrator may approve its plans.
 - The evaluator no longer reports your own later decisions as beyond scope (#610). It is now shown what the item's
   Activity recorded after the plan was approved (your decision-card answers, messages and audition picks, approval notes,
   and what the orchestrator told the worker when it unblocked it) and judges the diff against the latest of them; it
