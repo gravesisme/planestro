@@ -496,6 +496,11 @@ page (`evaluate: true | false` in its file) overrides the project either way.
   into the prompt up to `max_diff_chars`: files whole, in git's order, while they fit; a file larger than half the
   limit, or than what is left, is cut at a line end and marked; once under 400 characters are left the rest are named
   with their size. The prompt lists what was cut, and the session can read those files in the worktree.
+- **Told what you decided.** The description and the plan are not rewritten when you answer a decision card, message
+  the session or pick takes, so the prompt also lists what the item's Activity recorded after the plan was approved:
+  your answers and messages, approval notes, and what the orchestrator told the worker when it unblocked it. A later
+  decision replaces the plan on the same point, and the check reports a diff that goes against the latest one. While a
+  message or a saved turn still waits for the session, the check waits too: the diff it would read is about to change.
 - **Recoverable.** The check's intent is written to the item (`evaluation`) before the model is asked. A restart finds
   it and asks once more, never a third time; a check that failed before it did anything is retried once after
   `concurrency.transient_retry_after_s`; any other failure is said once in the item's Activity and left. It waits while

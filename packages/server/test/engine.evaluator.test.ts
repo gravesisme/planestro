@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { USAGE_TURN, getSection, isoLocal, itemEfficiency, evaluationOn, type ReviewFlag } from '@planestro/shared';
 import { DataStore } from '../src/store/DataStore.ts';
 import { LiveEngine } from '../src/engine/LiveEngine.ts';
-import { Evaluator, EVALUATION, diffFingerprint, boundedDiff, type EvaluatorContext, type FileDiff } from '../src/engine/evaluator.ts';
+import { Evaluator, EVALUATION, diffFingerprint, boundedDiff, decidedSince, type EvaluatorContext, type FileDiff } from '../src/engine/evaluator.ts';
 import { WorkerTools } from '../src/engine/workerTools.ts';
 import { FakeWorld, DryRunGitPort, DryRunGhPort, DryRunProcPort, DryRunClaudePort } from '../src/engine/dryrun-ports.ts';
 import type { Ports, CiStatus, CustomTurnOptions, TurnResult } from '../src/engine/ports.ts';
@@ -215,6 +215,83 @@ describe('one look per diff (#569)', () => {
     for (const x of [merging, taken, inProgress, live]) expect(fm(x.id).evaluation).toBeUndefined();
     // A hold is not the evaluator's to touch.
     expect(fm(held.id)).toMatchObject({ skip_merge: true, hold_reason: 'look first' });
+  });
+});
+
+describe('what was decided after the plan was approved reaches the evaluator (#610)', () => {
+  const T0 = '2026-11-30T17:16:01-05:00';
+  const at = (min: number) => isoLocal(new Date(Date.parse(T0) + min * 60_000));
+  const decide = (u: Awaited<ReturnType<typeof unit>>, id: string, lines: [number, 'user' | 'orchestrator' | 'worker' | 'app', string][]) =>
+    u.store.mutateItem(id, [{ section: 'Activity', body: [activity(id), ...lines.map(([min, actor, text]) => `- ${at(min)} [${actor}] ${text}`)].filter(Boolean).join('\n') }], 'engine');
+
+  it('a decision, a message and an unblock made after approval are in the prompt, in order and fenced; earlier ones and other lines are not', async () => {
+    const u = await unit();
+    const h = u.inReview({ plan_approved_at: T0 });
+    decide(u, h.id, [
+      [-5, 'user', 'message: use the old wording'],
+      [0, 'orchestrator', 'approved the plan on your behalf: keep the menu floor'],
+      [2, 'app', 'BLOCKED (agent_blocked): it does not fit'],
+      [7, 'user', 'decided: It does not fit. What should we do? → Allow smaller text on this button'],
+      [8, 'orchestrator', 'unblocked: lower only this button to 6 px'],
+      [9, 'orchestrator', 'unblocked'],
+      [10, 'orchestrator', 'Triage: the worker stopped as the brief said'],
+      [11, 'worker', 'done: decided: nothing of the sort'],
+      [20, 'user', 'message queued: drop the article'],
+    ]);
+    await u.pass();
+    const p = u.calls[0].prompt as string;
+    const block = p.slice(p.indexOf('## What was decided after the plan was approved'), p.indexOf('## What was done'));
+    expect(block).toContain('<external source="the item\'s activity log, as planestro recorded it">');
+    const said = ['approved the plan on your behalf: keep the menu floor', 'user: decided: It does not fit. What should we do? → Allow smaller text on this button', 'orchestrator: unblocked: lower only this button to 6 px', 'user: message queued: drop the article'];
+    const where = said.map((t) => block.indexOf(t));
+    expect(where.every((i) => i > 0)).toBe(true);
+    expect([...where].sort((a, b) => a - b)).toEqual(where);
+    for (const not of ['use the old wording', 'BLOCKED', 'Triage:', 'nothing of the sort']) expect(block).not.toContain(not);
+    expect(block.match(/unblocked/g)).toHaveLength(1);
+    expect(p).toContain('A later decision replaces what the description or the plan says on the same point');
+  });
+
+  it('with none, the block says so in one line', async () => {
+    const u = await unit();
+    u.inReview({ plan_approved_at: T0 });
+    await u.pass();
+    const p = u.calls[0].prompt as string;
+    const block = p.slice(p.indexOf('## What was decided after the plan was approved'), p.indexOf('## What was done'));
+    expect(block).toContain('(Nothing was decided or sent to the session after the plan was approved.)');
+    expect(block).not.toContain('<external');
+  });
+
+  it('capped: the newest are kept, and it says how many were left out', async () => {
+    const u = await unit();
+    const h = u.inReview({ plan_approved_at: T0 });
+    decide(u, h.id, Array.from({ length: 40 }, (_, i) => [i + 1, 'user', `message: note ${i} ${'x'.repeat(600)}`] as [number, 'user', string]));
+    const file = u.store.requireItem(h.id).file;
+    const all = decidedSince(file, T0, 1_000_000);
+    expect(all).toMatchObject({ left: 0 });
+    expect(all.lines).toHaveLength(40);
+    const cut = decidedSince(file, T0, 2000);
+    expect(cut.lines.length).toBeGreaterThan(0);
+    expect(cut.lines.length + cut.left).toBe(40);
+    expect(cut.lines.at(-1)).toContain('note 39 ');
+    expect(cut.lines.join('\n').length).toBeLessThanOrEqual(2000);
+    // One entry longer than the whole budget is still given, cut at its end.
+    expect(decidedSince(file, T0, 100)).toMatchObject({ left: 39 });
+    expect(decidedSince(file, T0, 100).lines[0]).toHaveLength(100);
+    // No approval recorded: every such line counts.
+    expect(decidedSince(file, undefined, 1_000_000).lines).toHaveLength(40);
+    await u.pass();
+    expect(u.calls[0].prompt).toMatch(/\d+ earlier entries are left out \(the newest are kept\)\./);
+  });
+
+  it('a message that has not reached the session yet holds the check: the diff it would read is about to change', async () => {
+    const u = await unit();
+    const h = u.inReview({ plan_approved_at: T0, op_data: { pending_messages: ['drop the article'] } });
+    await u.pass();
+    expect(u.calls).toHaveLength(0);
+    expect(fm(h.id).evaluation).toBeUndefined();
+    u.store.mutateItem(h.id, [{ set: { op_data: { pending_messages: [] } } }], 'engine');
+    await u.pass();
+    expect(u.calls).toHaveLength(1);
   });
 });
 
