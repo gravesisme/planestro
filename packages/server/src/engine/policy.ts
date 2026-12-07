@@ -569,6 +569,10 @@ function firstReading(command: string, prefixes: string[], worktree: string | un
 }
 
 type Vars = Map<string, string[] | null>;
+/** Commands that read an argument as shell again, or run what they are given: a quoted glob may still be one there. */
+const RESHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'eval', 'xargs', 'find', 'parallel', 'env', 'ssh', 'watch', 'time', 'nohup', 'exec', 'sudo', 'su']);
+/** A word that is one or more quoted literals and nothing else: the shell passes it on as written. */
+const quotedWhole = (w: Word): boolean => w.parts.length > 0 && w.parts.every((p) => p.kind === 'lit' && p.quoted);
 
 /** What a word can come to, from the variables the command itself set. Null: it reads one it never set. */
 function expand(word: Word, vars: Vars, dirs: string[]): { values: string[]; known: boolean } | null {
@@ -603,9 +607,10 @@ interface Reading { dirs: string[]; roots: string[]; exists: (path: string) => b
  * directory the command may run in. An absolute piece whose top folder does not exist on this
  * machine is not a path here (`grep "/api/config"`, `sed -n '/start/,/end/p'`), unless the command
  * makes what it is given; a URL is not one either. `known` false: part of the value is the shell's
- * to fill in, so nothing in it may climb.
+ * to fill in, so nothing in it may climb. `globs` false: the word is quoted whole and no command in the segment reads its
+ * arguments as shell again, so `.*` in it is text (a grep pattern), never a glob (#615).
  */
-function argumentStays(value: string, at: Reading, o: { known: boolean; lenient: boolean }): boolean {
+function argumentStays(value: string, at: Reading, o: { known: boolean; lenient: boolean; globs?: boolean }): boolean {
   const inside = (abs: string): boolean => DEVICES.has(abs) || at.roots.some((root) => within(abs, root));
   const text = value.replace(URL, (url) => (/^file:/i.test(url) ? url.slice(5) : ' '));
   for (const raw of new Set([text, ...text.split(NOT_PATH)])) {
@@ -619,8 +624,9 @@ function argumentStays(value: string, at: Reading, o: { known: boolean; lenient:
       if (!inside(resolve(piece)) && real) return false;
       continue;
     }
-    // `.*` and `.?` come to `..` in some shells.
-    if (parts.some((x) => /^\.[*?[]/.test(x))) return false;
+    // `.*` and `.?` come to `..` in some shells: only where a shell globs them (#615: `grep -vE "^WARNING: .*leaked"`
+    // parked HH-1005 eight times under a rule that allowed the command).
+    if (o.globs !== false && parts.some((x) => /^\.[*?[]/.test(x))) return false;
     if (parts.includes('..') && (!o.known || !at.dirs.every((d) => inside(resolve(d, piece))))) return false;
   }
   return true;
@@ -641,7 +647,7 @@ function staysInWorktree(command: string, prefixes: string[], worktree: string, 
     const { dirs } = at;
     if (!dirs) return false;
     const reading: Reading = { dirs, roots, exists };
-    const stays = (lenient: boolean) => (w: Word): boolean => { const e = tilde(w) ? null : expand(w, vars, dirs); return e !== null && e.values.every((v) => argumentStays(v, reading, { known: e.known, lenient })); };
+    const stays = (lenient: boolean, globs = true) => (w: Word): boolean => { const e = tilde(w) ? null : expand(w, vars, dirs); return e !== null && e.values.every((v) => argumentStays(v, reading, { known: e.known, lenient, globs: globs || !quotedWhole(w) })); };
     const set = (name: string, words: Word[]): void => { const all = words.map((w) => expand(w, vars, dirs)); vars.set(name, all.every((e) => e?.known) ? all.flatMap((e) => e!.values) : null); };
     if ('loop' in at) {
       if (!at.loop.words.every(stays(true))) return false;
@@ -682,7 +688,9 @@ function staysInWorktree(command: string, prefixes: string[], worktree: string, 
     // A sed or awk that only prints (#503): its script names no file.
     const filter = filterAt(it.text, names, it.words, vars, dirs);
     const lenient = !names.some((n) => n !== null && MAKES.has(n));
-    if (!it.words.every((w, i) => i === 0 || filter?.has(i) || stays(lenient)(w))) return false;
+    // A word quoted whole is not globbed by this shell; one handed to another shell (`sh -c "ls .*"`) may be by that one.
+    const globs = names.some((n) => n === null || RESHELLS.has(basename(n)));
+    if (!it.words.every((w, i) => i === 0 || filter?.has(i) || stays(lenient, globs)(w))) return false;
     for (const refused of RUNS_ANOTHER) {
       if (refused.readOnly && !scope.readOnly) continue;
       const from = names.findIndex((_, i) => refused.command.every((c, j) => names[i + j] === c));

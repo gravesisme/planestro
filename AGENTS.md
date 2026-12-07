@@ -73,6 +73,8 @@ Between turns the same sync runs on demand (`Engine.syncWithBase`: the item's
 `sync_first`, `resume_after`, and plan approval before the implement turn
 starts unless `sync_first: false`, #217): never while a turn or op is live, pushed
 only if the branch is already on the remote, and a conflict goes to the session.
+In review, `unblock_item` with `sync_first` and a message rebases first when it can (`syncBeforeReviewTurn`, #617); a conflict there is
+aborted and the session resumes with the message either way, told whether its branch was rebased.
 A worker's rebase conflict is never the worker's integration step (HH-532): planestro leaves the rebase stopped at it
 (`op_data.rebase_continue`), the session edits only the conflicted files, and planestro continues the rebase, checks it
 (finished, clean, contains `origin/<base>`) and pushes it, or aborts it back to the old head and blocks `sync_conflict`;
@@ -102,6 +104,8 @@ under the same per-head `flake_rerun`, no fix turn, not counted; matched again i
 A cancelled or infra-red run on a head whose base has moved since it synced (`origin/<base>` not its ancestor) is never re-run:
 the wait ends (`stale_base`, `op_data.ci_resync`, once per head) and the chain syncs it for a new head; `sync_with_base` takes
 such an item in review, blocked or waiting, and `rerun_ci` refuses it naming `sync_with_base` (#533, #532).
+The local gate (`ci.mode: github-or-local`) runs in the heavy-run line when `heavy_runs` is on (`withHeavyLine`: the `HeavyLock`, said in
+Activity), and a head it found red (`last_red.local`) is re-run by `rerun_ci` through the same CI wait, once per head from the orchestrator (#616).
 A CI wait on a runner label that looks stalled or offline (`runners.ts`, read by the gh port's `runners`, cached 30 s; the
 orchestrator's `runner_status`, a worker's `runners_busy`) is said once per label: one banner and one `runner_stalled` wake for
 every item on it, never a triage each (`op_data.runner_stall`), and a runner taking a job again sends them back to CI (#216).
@@ -323,6 +327,7 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   asks) and a `sed` or `awk` whose script only prints (`filterAt`: no `w`/`e`/`r`, no `system`/`getline`/`|`/`print >`) (#503).
   `git checkout <ref> -- <paths>` alone is allowed when git shows nothing uncommitted at or under any path, all inside
   the worktree (`restoreFromRef`, #537): the restore lands as a new commit; a dirty path or a bare `checkout --` parks.
+  A word quoted whole is text, so `.*` in a grep pattern is no glob (#615), unless the segment hands it to another shell (`RESHELLS`).
 - Semantic git commits only (`HH-143: approve plan`), scoped to the paths the
   mutation touched; telemetry is checkpointed (`planestro: checkpoint <ts>`).
 - Releases (`releases/<version>.md`) are a second file type beside items: status

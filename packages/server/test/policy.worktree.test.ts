@@ -12,6 +12,30 @@ const lm = [...BASE_ALLOWED.implement, 'Bash(npm run *)', 'Bash(npx tsx *)', 'Ba
 const scopedOnly = [...BASE_ALLOWED.implement, 'Bash(npm run *)@worktree', 'Bash(node *)@worktree', 'Bash(python3 *)@worktree'];
 const allowed = (c: string, rules: string[] = lm, scope: { readOnly?: boolean } = {}) => allowedByRules(bash(c), rules, wt, { exists, ...scope });
 
+describe('a quoted `.*` is a pattern, not a glob (#615)', () => {
+  const hh = [...BASE_ALLOWED.implement, 'Bash(godot --headless*)@worktree'];
+  it('allows the filtered headless check that parked HH-1005', () => {
+    for (const c of [
+      'godot --headless --fixed-fps 60 --script tools/unlock_screen_check.gd 2>&1 | grep -vE "^\\s*$|Godot Engine|^WARNING: .*leaked" | tail -30',
+      `godot --headless --script tools/a_check.gd 2>&1 | grep -v '.*leaked' | tail -30`,
+      'godot --headless --fixed-fps 60 --script tmp/probe.gd 2>&1 | grep -E "^\\[fit\\] tag=on  (en|de) .*852" | head',
+      'grep -rn "foo.?bar" src | head',
+    ]) expect(allowed(c, hh), c).toBe(true);
+  });
+  it('still refuses one a shell would glob, or that climbs', () => {
+    for (const c of [
+      'godot --headless --script tools/a_check.gd 2>&1 | grep -v x .*',
+      'godot --headless --script tools/a_check.gd 2>&1 | grep -v x ".*"/y .*/z',
+      'p=".*"; ls $p',
+      'ls "../x"',
+      'grep -rn x "../../etc"',
+    ]) expect(allowed(c, hh), c).toBe(false);
+    // Handed to another shell, a quoted glob is that shell's to expand.
+    expect(allowed('bash -c "ls .*"', [...hh, 'Bash(bash -c *)@worktree'])).toBe(false);
+    expect(allowed('find . -name x -exec sh -c "cat .*/y" \\;', [...hh, 'Bash(find *)@worktree'])).toBe(false);
+  });
+});
+
 describe('commands that stay in the worktree (#96)', () => {
   it('allows what parked on LM-24', () => {
     for (const c of [

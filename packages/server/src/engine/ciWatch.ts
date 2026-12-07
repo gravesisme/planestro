@@ -318,7 +318,7 @@ export class CiWatch {
     if (source === 'github' && ci?.runId) this.sawCi(id, { state: 'failure', ...ci, sha: headSha }, log);
     this.ctx.store.mutateItem(id, [
       { unset: ['op', 'op_started_at'] },
-      { set: { ci_result: 'red', ci_failed_count: count, op_data: { ...(fm.op_data ?? {}), last_red: { runId: ci?.runId, sha: headSha, ...(ci?.attempt ? { attempt: ci.attempt } : {}) } } } },
+      { set: { ci_result: 'red', ci_failed_count: count, op_data: { ...(fm.op_data ?? {}), last_red: source === 'local' ? { sha: headSha, local: true } : { runId: ci?.runId, sha: headSha, ...(ci?.attempt ? { attempt: ci.attempt } : {}) } } } },
       { activity: { actor: 'app', text: `CI red (${source}, attempt ${count}) for ${headSha.slice(0, 7)}${ci?.url ? ` ${ci.url}` : ''}` } },
     ], 'engine', { commit: `${id}: CI red (${count})` });
     this.ctx.store.journal.end(opId, id, 'failed', { reason: 'ci_red', count });
@@ -645,6 +645,7 @@ export class CiWatch {
     const fm = this.ctx.store.getItem(id)?.file.frontmatter;
     if (!fm) return `there is no item ${id}`;
     if (fm.status !== 'IN_REVIEW' || !fm.pr) return `${id} has no pull request in review`;
+    if ((fm.op_data?.last_red as { local?: boolean } | undefined)?.local) return null;
     if (!(fm.op_data?.last_red as { runId?: number } | undefined)?.runId && !(fm.op_data?.last_cancelled as { runId?: number } | undefined)?.runId) return `${id} has no red or cancelled CI run on record`;
     return null;
   }
@@ -658,8 +659,9 @@ export class CiWatch {
     const waiting = this.ciWaits.has(id) && !this.ctx.turns.has(id);
     const busy = this.ctx.busyWith(id); if (busy && !waiting) return `not now: ${busy} (a CI wait that is still running is not red)`;
     if (waiting) return this.rerunUnderWait(id, by);
-    const red = (fm.op_data?.last_red ?? fm.op_data?.last_cancelled) as { runId?: number; sha?: string } | undefined;
+    const red = (fm.op_data?.last_red ?? fm.op_data?.last_cancelled) as { runId?: number; sha?: string; local?: boolean } | undefined;
     const cancelled = !fm.op_data?.last_red;
+    if (!cancelled && red?.local && red.sha) return this.rerunLocalGate(id, by, red.sha);
     if (!red?.runId || !red.sha) return `not possible: ${id} has no red or cancelled CI run on record`;
     const view = await this.ctx.ports.gh.prView(this.ctx.github, fm.pr);
     if (view.headRefOid !== red.sha) return `not possible: the head moved to ${view.headRefOid.slice(0, 7)} after run ${red.runId} (${red.sha.slice(0, 7)}); the new head's own run is what counts`;
@@ -682,6 +684,30 @@ export class CiWatch {
     ], by, { commit: `${id}: re-run CI` });
     this.ctx.poke();
     return `${cancelled ? 're-running cancelled run' : 're-running the failed jobs of run'} ${red.runId} (attempt ${attempt}); its verdict is the one that counts`;
+  }
+
+  /**
+   * rerunCi for a head the local gate found red (#616): GitHub has no run to re-run, so the item goes back to its CI wait
+   * for the same head, which runs the gate again (in the heavy-run line) for as long as Actions gives it no run. HH-1016's
+   * gate went red on rc=137 timeouts beside other workers' runs, and the only way to a new run was a cosmetic commit.
+   * Once per head from the orchestrator, as for a GitHub run; a red again counts as a failure again.
+   */
+  private async rerunLocalGate(id: string, by: 'user' | 'orchestrator', sha: string): Promise<string> {
+    const fm = this.ctx.store.requireItem(id).file.frontmatter;
+    const cfg = this.ctx.store.config.ci;
+    if (cfg.mode !== 'github-or-local' || !cfg.local_check_command) return `not possible: ${sha.slice(0, 7)} went red on the local gate, and no local check is configured any more (ci.mode github-or-local with ci.local_check_command)`;
+    const view = await this.ctx.ports.gh.prView(this.ctx.github, fm.pr!);
+    if (view.headRefOid !== sha) return `not possible: the head moved to ${view.headRefOid.slice(0, 7)} after the local gate ran for ${sha.slice(0, 7)}; the new head's own run is what counts`;
+    const prev = fm.op_data?.ci_rerun as { sha?: string; by?: string } | undefined;
+    if (by === 'orchestrator' && prev?.sha === sha && prev.by !== 'app') return `not possible: you already re-ran the local gate once for ${sha.slice(0, 7)}; a second red on the same head is the user's to judge (or the session's to fix). If something has changed since (the machine is free now), leave ask_user_decision with an option carrying action { tool: "rerun_ci", args: { id: "${id}" } }: their tap re-runs it`;
+    const { last_red: _red, last_cancelled: _cancelled, ...od } = fm.op_data ?? {};
+    this.ctx.store.mutateItem(id, [
+      { unset: ['blocked', 'blocked_reason', 'triage', ...(fm.awaiting === 'user' ? ['awaiting', 'awaiting_data'] : [])] },
+      { set: { ci_result: 'pending', ci_head_sha: sha, op: 'awaiting_ci', op_started_at: this.ctx.now(), op_data: { ...od, ci_rerun: { sha, by, local: true } } } },
+      { activity: { actor: by, text: `re-running the local gate for ${sha.slice(0, 7)} (GitHub has no run to re-run); waiting for that run` } },
+    ], by, { commit: `${id}: re-run the local gate` });
+    this.ctx.poke();
+    return `re-running the local gate (\`${cfg.local_check_command}\`) for ${sha.slice(0, 7)}: it runs once GitHub Actions again gives this head no run, after any heavy run ahead of it; its verdict is the one that counts`;
   }
 
   /**

@@ -761,6 +761,26 @@ describe('a pull request whose rebase conflicts: planestro holds the rebase and 
     await waitFor(() => ctx.prompts.some((p) => p.phase === 'fix'));
     expect(ctx.prompts.find((p) => p.phase === 'fix')!.prompt).toContain('Guard the null boss in BossBar.gd.');
     expect(activityOf(ctx.store, id)).not.toContain('retrying the merge pipeline');
+    // The branch is rebased before the session resumes, pushed with a lease, and both are told (#617).
+    expect(r).toMatch(/its branch was rebased onto origin\/trunk@f{7} first \(\w{7}, pushed with --force-with-lease\)$/);
+    expect(ctx.prompts.find((p) => p.phase === 'fix')!.prompt).toContain('planestro rebased your branch onto origin/trunk');
+    expect(ctx.prompts.find((p) => p.phase === 'fix')!.behind).toBe(0);
+  });
+
+  it('a rebase that cannot be done first never keeps the message from the session, and says it was not done (#617)', async () => {
+    const ctx = await setup({ turn: async () => ({}) });
+    const { id, branch } = worker(ctx, { pushed: true, status: 'IN_REVIEW' });
+    ctx.world.prs.set(431, { number: 431, url: 'u', state: 'OPEN', headRefOid: ctx.world.remoteBranches.get(branch)!, headRefName: branch, baseRefName: 'trunk', polls: 0, failOnce: false });
+    ctx.store.mutateItem(id, [{ set: { pr: 431, blocked: true, blocked_reason: 'agent_blocked' } }], 'engine');
+    await ctx.engine.start();
+    ctx.world.conflictArmed = true;
+    const r = await ctx.engine.syncWithBase(id, { by: 'orchestrator', unblock: { message: 'Use the shared CtaButton variation.' } });
+    expect(r).toMatch(/^in review, so the session resumes with your message; its branch was NOT rebased first \(rebasing onto origin\/trunk conflicted in .*, and was aborted\)/);
+    await waitFor(() => ctx.prompts.some((p) => p.phase === 'fix'));
+    const prompt = ctx.prompts.find((p) => p.phase === 'fix')!.prompt;
+    expect(prompt).toContain('planestro did not rebase your branch before this turn');
+    expect(prompt).toContain('Use the shared CtaButton variation.');
+    expect(ctx.store.requireItem(id).file.frontmatter.op_data?.rebase_continue).toBeUndefined();
   });
 });
 
