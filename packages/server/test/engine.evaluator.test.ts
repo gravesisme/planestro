@@ -82,7 +82,7 @@ async function unit(config: Record<string, unknown> | false = { enabled: true })
 describe('the evaluator is off by default (#569)', () => {
   it('the schema leaves it off, and an item says otherwise for itself, both ways', async () => {
     const cfg = (await open(false)).config;
-    expect(cfg.evaluator).toMatchObject({ enabled: false, wake_on_problem: false });
+    expect(cfg.evaluator).toMatchObject({ enabled: false, wake_on_problem: true, budget_usd: 1 });
     expect(evaluationOn(cfg, {})).toBe(false);
     expect(evaluationOn(cfg, { evaluate: true })).toBe(true);
     expect(evaluationOn({ evaluator: { enabled: true } }, {})).toBe(true);
@@ -432,14 +432,14 @@ describe('it never holds anything up, and a failure is its own (#569)', () => {
     expect(u.calls).toHaveLength(1);
   });
 
-  it('a problem wakes nobody unless evaluator.wake_on_problem is on, and then the orchestrator once', async () => {
-    const quiet = await unit();
+  it('a problem wakes nobody with evaluator.wake_on_problem off; on (the default), the orchestrator once', async () => {
+    const quiet = await unit({ enabled: true, wake_on_problem: false });
     quiet.inReview();
     quiet.state.script = reports([{ reason: 'missing', severity: 'problem' }]);
     await quiet.pass();
     expect(quiet.wakes).toEqual([]);
     store!.close();
-    const u = await unit({ enabled: true, wake_on_problem: true });
+    const u = await unit();
     const h = u.inReview();
     const warned = u.inReview();
     u.state.script = async (o) => reports(o.cwd === h.cwd ? [{ reason: 'missing', severity: 'problem' }, { reason: 'narrower' }] : [{ reason: 'narrower' }])(o);
