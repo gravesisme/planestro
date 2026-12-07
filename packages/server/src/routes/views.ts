@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { getSection, parseActivity, serializePromptFile, releaseCandidates, plannedFor, getQuestionSection, parseThread, TOOLCHAINS, nextRun, scheduleDescription, type Status, type LocalConfig } from '@planestro/shared';
+import { getSection, parseActivity, serializePromptFile, releaseCandidates, plannedFor, getQuestionSection, parseThread, TOOLCHAINS, nextRun, scheduleDescription, guardWindowReset, guardNeedsYou, guardSays, type Status, type LocalConfig, type McpOAuth } from '@planestro/shared';
 import { readUpdateStatus } from '../autoUpdate.ts';
 import { parkHint, permissionGrantRefusal } from '../engine/parks.ts';
 import type { DataStore, StoredItem, StoredPrompt, StoredRelease, StoredQuestion, StoredSchedule } from '../store/DataStore.ts';
@@ -126,10 +126,32 @@ export function guardView(store: DataStore, paused: boolean) {
   return { provider_guards: e.provider_guards, ...(paused ? { paused_by: e.paused_by, ...(e.paused_by === 'disk' && e.disk_guard ? { disk_guard: e.disk_guard } : {}) } : {}) };
 }
 
-/** planestro.local.yml as the web sees it: MCP servers' keys and paired devices' token hashes (#403) are secrets, so the page learns only that they are set. */
+/**
+ * The provider usage guards in words (#579), for a reader that cannot see the board (the operator MCP's get_state): which
+ * provider is paused and why, whether its window has reset, and whether it now waits on the user's Retry.
+ */
+export function providerGuardsView(store: DataStore, now = Date.now()) {
+  const cfg = store.config.usage_guard;
+  return Object.entries(store.local.engine.provider_guards ?? {}).map(([provider, g]) => ({
+    provider, ...g, window_reset: guardWindowReset(g, now), needs_you: guardNeedsYou(g, cfg, now), says: guardSays(provider, g, cfg, now),
+  }));
+}
+
+/**
+ * planestro.local.yml as the web sees it: MCP servers' keys and paired devices' token hashes (#403) are secrets, so the
+ * page learns only that they are set. An OAuth server's login (#526) is one too: the tokens, the client secrets and the
+ * registered client id read `(set)`; what is not a secret (when it expires, who issued it, why it lapsed) is shown.
+ */
 export function publicLocal(local: LocalConfig): LocalConfig {
   const hide = (m: Record<string, string>) => Object.fromEntries(Object.keys(m).map((k) => [k, '(set)']));
-  return { ...local, ...(local.paired_devices ? { paired_devices: local.paired_devices.map((d) => ({ ...d, token_sha256: '(set)' })) } : {}), mcp_servers: Object.fromEntries(Object.entries(local.mcp_servers ?? {}).map(([name, s]) => [name, { ...s, env: hide(s.env ?? {}), headers: hide(s.headers ?? {}) }])) };
+  const SET = '(set)';
+  const login = (o: McpOAuth): McpOAuth => ({
+    ...(o.client_id ? { client_id: o.client_id } : {}), ...(o.client_secret ? { client_secret: SET } : {}), ...(o.scope ? { scope: o.scope } : {}),
+    ...(o.registration ? { registration: { issuer: o.registration.issuer, client_id: SET, ...(o.registration.client_secret ? { client_secret: SET } : {}), redirect_uri: o.registration.redirect_uri, registered_at: o.registration.registered_at } } : {}),
+    ...(o.tokens ? { tokens: { access_token: SET, ...(o.tokens.refresh_token ? { refresh_token: SET } : {}), ...(o.tokens.expires_at ? { expires_at: o.tokens.expires_at } : {}), obtained_at: o.tokens.obtained_at, ...(o.tokens.scope ? { scope: o.tokens.scope } : {}), issuer: o.tokens.issuer, client_id: SET, resource: o.tokens.resource, url: o.tokens.url } } : {}),
+    ...(o.lapsed ? { lapsed: o.lapsed } : {}),
+  });
+  return { ...local, ...(local.paired_devices ? { paired_devices: local.paired_devices.map((d) => ({ ...d, token_sha256: SET })) } : {}), mcp_servers: Object.fromEntries(Object.entries(local.mcp_servers ?? {}).map(([name, s]) => [name, { ...s, env: hide(s.env ?? {}), headers: hide(s.headers ?? {}), ...(s.oauth ? { oauth: login(s.oauth) } : {}) }])) };
 }
 
 /** One banner per runner label that looks stalled or offline (#216), with the items waiting on it. */

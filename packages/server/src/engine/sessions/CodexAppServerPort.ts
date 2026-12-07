@@ -196,6 +196,29 @@ export class CodexAppServerPort implements AgentPort {
     };
     const aborted = () => { result.subtype = 'killed'; interrupt(); };
     const respond = (m: Rpc, value: unknown) => rpc.send({ id: m.id, result: value });
+    const failed = (e: unknown) => { result.isError = true; result.error = (e as Error).message; result.subtype = 'runner_error'; interrupt(); };
+    /** The held calls in flight (#597): awaited with the chain before the turn's result is read. */
+    const heldCalls = new Set<Promise<void>>();
+    const toolCall = async (m: Rpc, p: Parameters<ScopedTools['call']>[0]) => {
+      const valid = scope && p.threadId === thread && p.turnId === turn && !stopped;
+      const isReport = valid && REPORTS.has(p.tool);
+      let report: UndeliveredReport | undefined;
+      if (isReport) report = { tool: p.tool as UndeliveredReport['tool'], args: p.arguments as UndeliveredReport['args'], error: 'tool dispatch interrupted' };
+      try {
+        if (!valid) throw new Error('Rejected: stale or foreign turn');
+        scope!.validate(p);
+        // Persist the report intent before dispatch; idempotent handlers make restart ingestion safe.
+        if (report && worker) { result.undelivered = report; o.onUndelivered?.(report); }
+        const answer = await scope!.call(p);
+        if (report && worker) { result.undelivered = undefined; o.onUndelivered?.(undefined); }
+        await respond(m, { contentItems: [{ type: 'inputText', text: answer }], success: !/^(Rejected|Not allowed)/i.test(answer) });
+        if (result.parked) interrupt();
+      } catch (e) {
+        const message = (e as Error).message;
+        if (!/^Rejected|ZodError/.test(message) && report) drop(message, p.tool);
+        await respond(m, { contentItems: [{ type: 'inputText', text: message }], success: false }).catch(() => drop(message, p.tool));
+      }
+    };
     rpc.handler = (m) => {
       const p = m.params ?? {};
       // Token/turn notifications are handled immediately, even while a tool is working.
@@ -227,27 +250,17 @@ export class CodexAppServerPort implements AgentPort {
       if (m.method === 'item/started' && p.threadId === thread && p.turnId === turn && !['userMessage', 'reasoning'].includes(p.item?.type)) { result.acted = true; return; }
       if (m.method === 'item/tool/call' || m.method?.endsWith('/requestApproval') || m.method === 'item/tool/requestUserInput') result.acted = true;
       if (m.id === undefined) return;
+      // A call planestro holds (run_heavy: a queue, CI, a long command) is answered beside the chain, never in it (#597):
+      // HH-975's runners_busy, append_activity and report_blocked stood behind its 40-minute run_heavy and all answered
+      // in the second it ended, so its worker read a queue as a dead tool service. Everything else keeps its order.
+      if (m.method === 'item/tool/call' && tools.find((d) => d.name === p.tool)?.held) {
+        const call: Promise<void> = toolCall(m, p).catch(failed).finally(() => { heldCalls.delete(call); });
+        heldCalls.add(call);
+        return;
+      }
       serial = serial.then(async () => {
-        if (m.method === 'item/tool/call') {
-          const valid = scope && p.threadId === thread && p.turnId === turn && !stopped;
-          const isReport = valid && REPORTS.has(p.tool);
-          let report: UndeliveredReport | undefined;
-          if (isReport) report = { tool: p.tool, args: p.arguments, error: 'tool dispatch interrupted' };
-          try {
-            if (!valid) throw new Error('Rejected: stale or foreign turn');
-            scope!.validate(p);
-            // Persist the report intent before dispatch; idempotent handlers make restart ingestion safe.
-            if (report && worker) { result.undelivered = report; o.onUndelivered?.(report); }
-            const answer = await scope!.call(p);
-            if (report && worker) { result.undelivered = undefined; o.onUndelivered?.(undefined); }
-            await respond(m, { contentItems: [{ type: 'inputText', text: answer }], success: !/^(Rejected|Not allowed)/i.test(answer) });
-            if (result.parked) interrupt();
-          } catch (e) {
-            const message = (e as Error).message;
-            if (!/^Rejected|ZodError/.test(message) && report) drop(message, p.tool);
-            await respond(m, { contentItems: [{ type: 'inputText', text: message }], success: false }).catch(() => drop(message, p.tool));
-          }
-        } else if (m.method?.endsWith('/requestApproval')) {
+        if (m.method === 'item/tool/call') await toolCall(m, p);
+        else if (m.method?.endsWith('/requestApproval')) {
           let allowed = false;
           try {
             if (stopped || p.threadId !== thread || p.turnId !== turn) throw new Error('Rejected: stale or foreign approval');
@@ -272,7 +285,7 @@ export class CodexAppServerPort implements AgentPort {
           }
           await respond(m, { answers: {} }); interrupt();
         } else { await rpc.send({ id: m.id, error: { message: 'Unsupported app-server request' } }); }
-      }).catch((e) => { result.isError = true; result.error = (e as Error).message; result.subtype = 'runner_error'; interrupt(); });
+      }).catch(failed);
     };
     o.signal?.addEventListener('abort', aborted, { once: true });
     try {
@@ -307,7 +320,8 @@ export class CodexAppServerPort implements AgentPort {
         input: [{ type: 'text', text: o.prompt, text_elements: [] }, ...(o.images ?? []).map((path) => ({ type: 'localImage', path }))] });
       turn ??= t.turn.id; scope ??= new ScopedTools(thread!, turn!, tools);
       await Promise.race([ended, rpc.closed]);
-      await serial;
+      // A held call may still be answering, and its answer may park the turn: both settle before the result is read.
+      await serial; await Promise.allSettled([...heldCalls]); await serial;
       if (!completed && !stopped) { drop('app-server connection closed before turn completion'); result.subtype = 'connection_lost'; result.isError = true; }
       result.lastMessage = result.text;
       return result;

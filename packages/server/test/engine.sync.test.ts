@@ -643,6 +643,52 @@ describe('a pull request whose rebase conflicts: planestro holds the rebase and 
     expect(activity.indexOf('Re-entering the merge pipeline')).toBeLessThan(activity.indexOf('rebased onto trunk@fffffff and pushed'));
   });
 
+  /**
+   * The hold goes on while the session resolves the conflict, so the finished rebase is driveHeld's to push (#594). As in git, the head
+   * the PR branch has is not an ancestor of the rebased one (the fake answers isAncestor from `unreachable`).
+   */
+  const was = { remote: '' };
+  const holdMidConflict = (remoteMoves = false) => inReview(async (_o, world) => {
+    const fm = store!.getItem(store!.listItems()[0].id)!.file.frontmatter;
+    was.remote = world.remoteBranches.get(fm.branch!)!;
+    world.unreachable.add(was.remote);
+    if (remoteMoves) { const theirs = world.sha(); world.remoteBranches.set(fm.branch!, theirs); world.unreachable.add(theirs); }
+    store!.mutateItem(store!.listItems()[0].id, [{ set: { skip_merge: true, hold_reason: 'to play it first' } }], 'user');
+    return undefined;
+  });
+
+  it('a held item: the rebase planestro finished is pushed with a lease over the head it rebased from, and not merged (#594)', async () => {
+    const ctx = await holdMidConflict();
+    await waitFor(() => activityOf(ctx.store, ctx.id).includes('Re-entering the merge pipeline'), 8000);
+    const before = was.remote;
+    const rebased = ctx.world.worktrees.get((ctx.engine as any).absWorktree(ctx.fm().worktree!))!.head;
+    expect(before).toMatch(/^\w{40}$/);
+    expect(rebased).not.toBe(before);
+    await waitFor(() => ctx.world.remoteBranches.get(ctx.fm().branch!) !== before || activityOf(ctx.store, ctx.id).includes('have diverged'), 8000);
+    expect(activityOf(ctx.store, ctx.id)).not.toContain('have diverged');
+    // The fake's rebase makes a new commit even on the base tip, so the pushed head is the worktree's as it is now.
+    expect(ctx.world.remoteBranches.get(ctx.fm().branch!)).toBe(ctx.world.worktrees.get((ctx.engine as any).absWorktree(ctx.fm().worktree!))!.head);
+    expect(ctx.fm().op_data?.rebased_from).toEqual({ remote: before, head: rebased });
+    expect(activityOf(ctx.store, ctx.id)).toMatch(/held: rebased onto trunk@fffffff and pushed \w{7}/);
+    // The tick polls a held item once a minute; the test looks again at once.
+    await waitFor(() => { (ctx.engine as any).heldPolledAt.clear(); return ctx.fm().ci_result === 'green'; });
+    expect(ctx.fm().ci_head_sha).toBe(ctx.world.remoteBranches.get(ctx.fm().branch!));
+    expect(ctx.fm()).toMatchObject({ status: 'IN_REVIEW', skip_merge: true });
+    expect(ctx.log.some((l) => l.startsWith('Would gh pr merge'))).toBe(false);
+  });
+
+  it('a held item whose PR branch moved by itself during the rebase is left alone: diverged, nothing pushed (#594)', async () => {
+    const ctx = await holdMidConflict(true);
+    await waitFor(() => activityOf(ctx.store, ctx.id).includes('have diverged; not pushing either way'), 8000);
+    const theirs = ctx.world.remoteBranches.get(ctx.fm().branch!)!;
+    expect(theirs).not.toBe(was.remote);
+    expect((ctx.fm().op_data?.rebased_from as { remote: string }).remote).toBe(was.remote);
+    await sleep(300);
+    expect(ctx.world.remoteBranches.get(ctx.fm().branch!)).toBe(theirs);
+    expect(activityOf(ctx.store, ctx.id)).not.toContain('held: rebased onto');
+    expect(activityOf(ctx.store, ctx.id).match(/have diverged; not pushing either way/g)).toHaveLength(1);
+  });
+
   it('a later commit that stops on its own conflict goes back to the session as another round', async () => {
     const ctx = await inReview(async (_o, world) => { if (!world.continueOutcomes.length && !(world as any).scripted) { (world as any).scripted = true; world.continueOutcomes.push({ state: 'stopped', files: ['src/other.ts'], stepFiles: ['src/other.ts'] }); } return undefined; });
     await waitFor(() => ctx.fm().status === 'FINISHED', 8000);
@@ -715,6 +761,26 @@ describe('a pull request whose rebase conflicts: planestro holds the rebase and 
     await waitFor(() => ctx.prompts.some((p) => p.phase === 'fix'));
     expect(ctx.prompts.find((p) => p.phase === 'fix')!.prompt).toContain('Guard the null boss in BossBar.gd.');
     expect(activityOf(ctx.store, id)).not.toContain('retrying the merge pipeline');
+    // The branch is rebased before the session resumes, pushed with a lease, and both are told (#617).
+    expect(r).toMatch(/its branch was rebased onto origin\/trunk@f{7} first \(\w{7}, pushed with --force-with-lease\)$/);
+    expect(ctx.prompts.find((p) => p.phase === 'fix')!.prompt).toContain('planestro rebased your branch onto origin/trunk');
+    expect(ctx.prompts.find((p) => p.phase === 'fix')!.behind).toBe(0);
+  });
+
+  it('a rebase that cannot be done first never keeps the message from the session, and says it was not done (#617)', async () => {
+    const ctx = await setup({ turn: async () => ({}) });
+    const { id, branch } = worker(ctx, { pushed: true, status: 'IN_REVIEW' });
+    ctx.world.prs.set(431, { number: 431, url: 'u', state: 'OPEN', headRefOid: ctx.world.remoteBranches.get(branch)!, headRefName: branch, baseRefName: 'trunk', polls: 0, failOnce: false });
+    ctx.store.mutateItem(id, [{ set: { pr: 431, blocked: true, blocked_reason: 'agent_blocked' } }], 'engine');
+    await ctx.engine.start();
+    ctx.world.conflictArmed = true;
+    const r = await ctx.engine.syncWithBase(id, { by: 'orchestrator', unblock: { message: 'Use the shared CtaButton variation.' } });
+    expect(r).toMatch(/^in review, so the session resumes with your message; its branch was NOT rebased first \(rebasing onto origin\/trunk conflicted in .*, and was aborted\)/);
+    await waitFor(() => ctx.prompts.some((p) => p.phase === 'fix'));
+    const prompt = ctx.prompts.find((p) => p.phase === 'fix')!.prompt;
+    expect(prompt).toContain('planestro did not rebase your branch before this turn');
+    expect(prompt).toContain('Use the shared CtaButton variation.');
+    expect(ctx.store.requireItem(id).file.frontmatter.op_data?.rebase_continue).toBeUndefined();
   });
 });
 

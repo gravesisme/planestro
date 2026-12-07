@@ -33,7 +33,7 @@ export function isLoopbackBind(host: string): boolean {
 }
 
 /** Why a link to this URL would get a 403 from the guard, or undefined when the guard lets its Host in. */
-export function linkRefusal(url: string, hosts: ReadonlySet<string>): string | undefined {
+export function linkRefusal(url: string, hosts: HostList): string | undefined {
   let name: string;
   try { name = hostnameOf(new URL(url).host); } catch { return `${url} is not a URL`; }
   return hosts.has(name) ? undefined : `${name} is not one of this machine's names, so a link to ${url} gets a 403: add it to allowed_hosts in planestro.local.yml, or change notifications.base_url`;
@@ -67,17 +67,51 @@ function remoteAddress(c: Context): string | undefined {
  * Binding to 127.0.0.1 keeps other machines out, not other websites: any page the user visits can
  * send requests to localhost, and a DNS-rebinding page can read the answers. The UI talks to its
  * own server, so everything else is refused: a Host that is not one of this machine's names, a
- * cross-site Sec-Fetch-Site, an Origin from somewhere else. This is not authentication — anyone who
+ * cross-site Sec-Fetch-Site (but for the OAuth callback's navigation, `oauthCallbackNavigation`), an Origin from somewhere else. This is not authentication — anyone who
  * can reach the port as this machine can still use it (see SECURITY.md).
  */
-export function allowedHosts(bindHost: string, extra: readonly string[] = []): Set<string> {
+export function allowedHosts(bindHost: string, extra: readonly string[] = [], net: HostNet = OS_NET): Set<string> {
   const hosts = new Set(['localhost', '127.0.0.1', '::1', ...extra.map((h) => h.toLowerCase())]);
-  if (bindHost === '0.0.0.0' || bindHost === '::') {
-    const name = osHostname().toLowerCase();
+  if (isWildcardBind(bindHost)) {
+    const name = net.hostname().toLowerCase();
     for (const h of [name, name.replace(/\.local$/, ''), `${name.replace(/\.local$/, '')}.local`]) hosts.add(h);
-    for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) hosts.add(a.address.toLowerCase());
+    for (const list of Object.values(net.interfaces())) for (const a of list ?? []) hosts.add(a.address.toLowerCase());
   } else hosts.add(bindHost.toLowerCase());
   return hosts;
+}
+
+/** What the guard asks of a host list: a Set as `allowedHosts` builds it, or `liveHosts`' one that follows the machine (#599). */
+export interface HostList { has(name: string): boolean }
+/** Where this machine's names and addresses are read from: the OS, or a test's machine that changes networks. */
+export interface HostNet { interfaces(): Record<string, readonly { address: string }[] | undefined>; hostname(): string }
+const OS_NET: HostNet = { interfaces: networkInterfaces, hostname: osHostname };
+const isWildcardBind = (bindHost: string) => bindHost === '0.0.0.0' || bindHost === '::';
+
+/** A Host that misses reads the interfaces again at most this often (#599): a burst of refused requests costs one read, not one each. */
+export const HOSTS_MISS_REREAD_MS = 2_000;
+/** A Host that hits is checked against a reading at most this old (#599), so an address the machine has left stops passing. */
+export const HOSTS_MAX_AGE_MS = 60_000;
+
+/**
+ * `allowedHosts` for a server that outlives its network (#599): on a wildcard bind the machine's names are what the OS
+ * reports now, not at startup (another Wi-Fi after a sleep, a DHCP renewal, Tailscale or a VPN coming up), and `extra`
+ * is `allowed_hosts` as the local config stands at each request. It is exactly as strict: the Host is only ever looked
+ * up, never added, so what passes is still loopback, the hostname forms, an address on one of this machine's interfaces
+ * and a declared name. A miss or an old reading asks the OS again; nothing in a request decides what the answer holds.
+ */
+export function liveHosts(bindHost: string, extra: () => readonly string[] | undefined, o: { net?: HostNet; now?: () => number } = {}): HostList {
+  const net = o.net ?? OS_NET, now = o.now ?? Date.now, follows = isWildcardBind(bindHost);
+  let own = allowedHosts(bindHost, [], net), readAt = now();
+  const known = (name: string) => own.has(name) || (extra() ?? []).some((h) => h.toLowerCase() === name);
+  return {
+    has(name) {
+      const hit = known(name), age = now() - readAt;
+      // A specific bind has one name for good. A clock set back (age < 0) counts as old, and the read resets it: still bounded.
+      if (!follows || (age >= 0 && age < (hit ? HOSTS_MAX_AGE_MS : HOSTS_MISS_REREAD_MS))) return hit;
+      own = allowedHosts(bindHost, [], net); readAt = now();
+      return known(name);
+    },
+  };
 }
 
 /** `example.com:4300` → `example.com`, `[::1]:4300` → `::1`. */
@@ -104,10 +138,26 @@ export function sameOrigin(origin: string, host: string): boolean {
   return hostnameOf(u.host) === hostnameOf(host) && port(u.host, def) === port(host.trim().toLowerCase(), def);
 }
 
+/** Where an OAuth provider sends the browser back after a worker MCP server's sign-in (#526): `mcpOAuth.ts` answers it. */
+export const OAUTH_CALLBACK_PATH = '/oauth/callback';
+
+/**
+ * The one cross-site request the guard lets in (#526): the browser coming back from an OAuth provider's site. It is a
+ * GET of exactly `OAUTH_CALLBACK_PATH`, as a top-level navigation (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`:
+ * never a fetch, an image, a script or a frame, so the page that sent it cannot read the answer), and the Host and Origin
+ * checks still apply to it. Nothing rides on the request but `code` and `state`: the route does nothing unless `state`
+ * is the unguessable, single-use, ten-minute value of a sign-in this machine's user started (held in memory), so a page
+ * that sends the browser here on its own gets a static refusal and changes nothing.
+ */
+export function oauthCallbackNavigation(c: Context): boolean {
+  return c.req.method === 'GET' && c.req.path === OAUTH_CALLBACK_PATH && c.req.header('sec-fetch-mode') === 'navigate' && c.req.header('sec-fetch-dest') === 'document';
+}
+
 /** `lanOnly` (with `lan_access`, #255): also refuse a peer outside the local network, and one whose address is unknown. */
-export function requestGuard(hosts: ReadonlySet<string>, log?: (level: 'warn', msg: string) => void, o: { lanOnly?: boolean; declared?: readonly string[] } = {}): MiddlewareHandler {
+export function requestGuard(hosts: HostList, log?: (level: 'warn', msg: string) => void, o: { lanOnly?: boolean; declared?: readonly string[] | (() => readonly string[] | undefined) } = {}): MiddlewareHandler {
   // A name the user put in allowed_hosts is trusted as an Origin on any port (a proxy in front may rewrite Host); loopback never is.
-  const declared = new Set((o.declared ?? []).map((h) => h.toLowerCase()).filter((h) => !LOOPBACK.has(h)));
+  // Given as a function it is read at each request, so a name added or removed applies to the next one (#599).
+  const declared = (origin: string) => { const name = originHostname(origin); return !LOOPBACK.has(name) && ((typeof o.declared === 'function' ? o.declared() : o.declared) ?? []).some((h) => h.toLowerCase() === name); };
   return async (c, next) => {
     const refuse = (why: string) => { log?.('warn', `refused ${c.req.method} ${c.req.path}: ${why}`); return c.json({ error: `planestro only answers its own UI (${why})` }, 403); };
     if (o.lanOnly) {
@@ -118,11 +168,11 @@ export function requestGuard(hosts: ReadonlySet<string>, log?: (level: 'warn', m
     if (!host || !hosts.has(hostnameOf(host))) return refuse(`unexpected Host ${host ?? '(none)'}; add it to allowed_hosts in planestro.local.yml if it is this machine`);
     const site = c.req.header('sec-fetch-site');
     const safe = c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS';
-    if (site === 'cross-site') return refuse('cross-site request');
+    if (site === 'cross-site' && !oauthCallbackNavigation(c)) return refuse('cross-site request');
     // Another port on this machine is "same-site" to the browser: a dev server or a page a worker just built.
     if (site === 'same-site' && !safe) return refuse('request from another site on this machine');
     const origin = c.req.header('origin');
-    if (origin !== undefined && !sameOrigin(origin, host) && !declared.has(originHostname(origin))) return refuse(`request from ${origin}`);
+    if (origin !== undefined && !sameOrigin(origin, host) && !declared(origin)) return refuse(`request from ${origin}`);
     // A form or text/plain body skips the CORS preflight; the UI only ever sends JSON or a multipart upload.
     if (!safe && /^\s*(text\/plain|application\/x-www-form-urlencoded)/i.test(c.req.header('content-type') ?? '')) return refuse('a form or text/plain body');
     await next();

@@ -5,7 +5,7 @@ import { DataStore } from '../src/store/DataStore.ts';
 import { LiveEngine } from '../src/engine/LiveEngine.ts';
 import { FakeWorld, DryRunGitPort, DryRunGhPort, DryRunClaudePort } from '../src/engine/dryrun-ports.ts';
 import { makePolicy } from '../src/engine/policy.ts';
-import { heavyRedirects, ciOnSharedHost } from '../src/engine/heavyRuns.ts';
+import { heavyRedirects, ciOnSharedHost, heavyRouteNote } from '../src/engine/heavyRuns.ts';
 import { workerTools } from '../src/engine/sessions/workerTools.ts';
 import type { Ports, ProcPort, TurnOptions, TurnResult, RunnerReport } from '../src/engine/ports.ts';
 import { makeFixture, sleep } from './helpers.ts';
@@ -121,6 +121,132 @@ describe('heavy local runs (#218)', () => {
     expect(await tools(engine, id).run_heavy(['./tools/run_checks.sh mine_cart --repeat 20'])).not.toMatch(/^Rejected/);
     expect(await tools(engine, id).run_heavy(['./tools/run_checks.sh mine_cart'])).toMatch(/^Rejected/);
     expect(log).toEqual(['start ./tools/run_checks.sh mine_cart --repeat 20', 'end ./tools/run_checks.sh mine_cart --repeat 20']);
+  });
+});
+
+// #597 (HH-975): a run_heavy call waited 40 minutes (29 behind HH-974's run, 11 behind CI) and said nothing; the worker
+// read the queue as a dead tool service and reported blocked in the second the run ended.
+describe('a queued run_heavy says it is queued (#597)', () => {
+  it('a call behind another run is in Activity as it queues, in runners_busy while it waits, and report_blocked is refused until it answers', async () => {
+    const { store, engine, log, item } = await setup({ runners: [], jobs: [] });
+    const a = item('Stress A'), b = item('Stress B'), c = item('Stress C');
+    const ra = tools(engine, a).run_heavy(['npm run stress -- long']);
+    const rb = tools(engine, b).run_heavy(['npm run stress -- b']);
+    const rc = tools(engine, c).run_heavy(['npm run stress -- c']);
+    await waitFor(() => log.includes('start npm run stress -- long'));
+    // Said at once, before anything was waited out.
+    expect(activityOf(store, b)).toMatch(new RegExp(`heavy run: queued behind ${a}'s heavy run \\(position 1 in line\\)`));
+    expect(activityOf(store, c)).toMatch(/position 2 in line/);
+    // Another planestro call answers while the run_heavy call is pending, and says where it stands.
+    const busy: string = await tools(engine, b).runners_busy();
+    expect(busy).toMatch(/CI runners for acme\/repo/);
+    expect(busy).toMatch(new RegExp(`${a}: running \`npm run stress -- long\`, .* so far`));
+    expect(busy).toMatch(new RegExp(`${b} \\(yours\\): queued behind ${a}'s heavy run, position 1 of 2 waiting, .* so far`));
+    expect(busy).toMatch(new RegExp(`${c}: queued behind ${a}'s heavy run, position 2 of 2 waiting`));
+    expect(busy).toMatch(/held by planestro, not lost/);
+    // The orchestrator's reading lists the same queue, with nobody's marked.
+    const orch: string = await (engine as any).orchestrator.hooks.runnerStatus();
+    expect(orch).toMatch(new RegExp(`${b}: queued behind ${a}'s heavy run`)); expect(orch).not.toMatch(/yours|not lost/);
+    // A block over the wait is a misread: refused in words, nothing recorded.
+    const refused: string = await tools(engine, b).report_blocked('the planestro tool service is not answering');
+    expect(refused).toMatch(new RegExp(`^Not recorded: your run_heavy call is still held by planestro \\(queued behind ${a}'s heavy run, position 1 of 2 waiting`));
+    expect(store.getItem(b)!.file.frontmatter.blocked).toBeFalsy();
+    expect(activityOf(store, b)).toMatch(/report_blocked refused: its run_heavy call is still held/);
+    // The worker's wrapper does not count the refusal as a block either.
+    const result = {} as TurnResult;
+    const wrapped = workerTools({ phase: 'implement', tools: tools(engine, b) } as unknown as TurnOptions, result).find((t) => t.name === 'report_blocked')!;
+    expect(await wrapped.handler({ reason: 'tools are down' })).toMatch(/^Not recorded/);
+    expect(result.blocked).toBeUndefined();
+    expect(await rb).toMatch(new RegExp(`waited .* for ${a}'s heavy run`));
+    await ra; await rc;
+    // Once it has answered, nothing is held: runners_busy lists no heavy run and a block is taken.
+    expect(await tools(engine, b).runners_busy()).not.toMatch(/Heavy local runs/);
+    expect(await tools(engine, b).report_blocked('the check needs a decision')).toMatch(/^Recorded/);
+    expect(store.getItem(b)!.file.frontmatter.blocked).toBe(true);
+  });
+
+  it('a call waiting for CI says so as the wait starts, and a running one says its command', async () => {
+    const report: RunnerReport = { runners: [{ name: 'mac-mini', online: true, busy: true, labels: MAC }], jobs: [{ runId: 7, status: 'in_progress', labels: MAC, runner: 'mac-mini' }] };
+    const { store, engine, world, log, item } = await setup(report);
+    const id = item('Stress');
+    const run = tools(engine, id).run_heavy(['npm run stress -- 1', 'npm run stress -- long']);
+    await waitFor(() => /waiting for CI/.test(activityOf(store, id)));
+    expect(activityOf(store, id)).toMatch(/heavy run: batch 1\/2: waiting for CI on hh-mac \(run 7 running on mac-mini\)/);
+    expect(await tools(engine, id).runners_busy()).toMatch(new RegExp(`${id} \\(yours\\): batch 1/2: waiting for CI on a runner that shares this machine \\(run 7 running on mac-mini\\), .* so far`));
+    expect(await tools(engine, id).report_blocked('hung')).toMatch(/^Not recorded: .*waiting for CI/);
+    world.runnerReport = { runners: [{ name: 'mac-mini', online: true, busy: false, labels: MAC }], jobs: [] };
+    await waitFor(() => log.includes('start npm run stress -- long'));
+    expect(await tools(engine, id).runners_busy()).toMatch(/batch 2\/2: running `npm run stress -- long`/);
+    expect(await run).toMatch(/waited .* for CI on hh-mac/);
+    expect((activityOf(store, id).match(/heavy run: batch 1\/2: waiting for CI/g) ?? []).length).toBe(1);   // said once per wait
+  });
+
+  it('a turn whose run_heavy is queued is not quiet: the watchdog leaves it alone', async () => {
+    const { store, engine, log, item } = await setup({ runners: [], jobs: [] });
+    const a = item('Stress A'), b = item('Stress B');
+    const turn = { model: 'm', phase: 'implement', startedAt: '', lastOutput: '', abort: new AbortController(), lastOutputAt: Date.now() - 3_600_000 } as any;
+    (engine as any).turns.set(b, turn);
+    store.updateConfig((doc) => { doc.setIn(['concurrency', 'turn_quiet_min'], 1); }, 'config: quiet');
+    const ra = tools(engine, a).run_heavy(['npm run stress -- long']);
+    const rb = tools(engine, b).run_heavy(['npm run stress -- b']);
+    await waitFor(() => log.includes('start npm run stress -- long'));
+    expect(turn.heavy).toBe(1);   // counted from the call, not from the lock
+    (engine as any).scheduler.driveQuietTurns();
+    expect(turn.abort.signal.aborted).toBe(false);
+    (engine as any).turns.delete(b);
+    expect(await rb).toContain('ran npm run stress -- b');
+    await ra;
+    expect(turn.heavy).toBe(0);
+  });
+});
+
+// #583 (HH-941): the orchestrator denied a long export as plain Bash and pointed the worker at run_heavy, which
+// refused it too. The permission wake says what run_heavy would make of the command, from run_heavy's own judgment.
+describe('whether run_heavy would take a command (#583)', () => {
+  const verdict = (e: LiveEngine, id: string, command: string) => (e as any).orchestrator.hooks.heavyVerdict(id, command);
+
+  it('the verdict the orchestrator is given is the one run_heavy acts on, for every kind of command', async () => {
+    const { store, engine, item } = await setup({ runners: [], jobs: [] });
+    store.updateConfig((doc) => { doc.set('permissions', { allow: ['Bash(npx playwright test *)'], deny: ['Bash(npm run stress -- 999*)'], redirect: [] }); }, 'config: rules');
+    const id = item('x');
+    const cases = ['npm run stress -- 40', 'npx playwright test --project a', './tools/export.sh macos --demo', 'git push origin HEAD', 'npm run stress -- 999'];
+    for (const c of cases) {
+      const v = verdict(engine, id, c); const ran = await tools(engine, id).run_heavy([c]);
+      expect(v.ok, c).toBe(!/^Rejected/.test(ran));
+    }
+    expect(verdict(engine, id, 'npm run stress -- 40')).toEqual({ ok: true });
+    expect(verdict(engine, id, './tools/export.sh macos --demo')).toEqual({ ok: false, why: 'unlisted', patterns: true });
+    expect(verdict(engine, id, 'npm run stress -- 999')).toMatchObject({ ok: false, why: 'denied' });
+    // Off, the patterns grant nothing, and the verdict says which rules could.
+    store.updateConfig((doc) => { doc.set('heavy_runs', { enabled: false, patterns: ['npm run stress'] }); }, 'config: off');
+    expect(verdict(engine, id, 'npm run stress -- 40')).toEqual({ ok: false, why: 'unlisted', patterns: false });
+    expect(verdict(engine, id, 'npx playwright test --project a')).toEqual({ ok: true });
+    // A planner has no run_heavy, and an item with no worktree nowhere to run: no verdict, so no line.
+    store.mutateItem(id, [{ set: { status: 'PLAN_IN_PROGRESS' } }], 'engine');
+    expect(verdict(engine, id, 'npx playwright test --project a')).toBeUndefined();
+    expect(verdict(engine, store.createItem({ title: 'bare', description: 'x' }).id, 'npx playwright test')).toBeUndefined();
+  });
+
+  it('a refusal tells the worker what it would take, and that asking again will not help', async () => {
+    const { store, engine, log, item } = await setup({ runners: [], jobs: [] });
+    const id = item('x');
+    const on = await tools(engine, id).run_heavy(['./tools/export.sh macos --demo']);
+    expect(on).toMatch(/^Rejected: run_heavy runs only commands your allow rules or the project's heavy_runs\.patterns permit, and `\.\/tools\/export\.sh macos --demo` is neither\. Nothing was run\./);
+    expect(on).toMatch(/only once the user adds a heavy_runs\.patterns entry or an allow rule that covers it; you cannot add either/);
+    expect(on).toMatch(/plain Bash call, which asks for permission\. If it was already denied there, report_blocked and name the command/);
+    store.updateConfig((doc) => { doc.set('heavy_runs', { enabled: false }); }, 'config: off');
+    expect(await tools(engine, id).run_heavy(['./tools/export.sh macos --demo'])).toMatch(/only once the user adds an allow rule that covers it \(heavy-run turn-taking is off in this project/);
+    expect(log).toEqual([]);
+  });
+
+  it('the line for the orchestrator says in plain words whether run_heavy is a route', () => {
+    expect(heavyRouteNote({ ok: true })).toMatch(/would run this command as it stands/);
+    const unlisted = heavyRouteNote({ ok: false, why: 'unlisted', patterns: true });
+    expect(unlisted).toMatch(/would refuse this command too: it runs only what the allow rules or the project's heavy-command patterns \(heavy_runs\.patterns\) cover/);
+    expect(unlisted).toMatch(/Do not send the worker to run_heavy with it/);
+    expect(unlisted).toMatch(/new pattern or allow rule, which only the user adds: ask_user and name it/);
+    expect(heavyRouteNote({ ok: false, why: 'unlisted', patterns: false })).toMatch(/heavy-command patterns are off in this project[\s\S]*new allow rule, which only the user adds/);
+    expect(heavyRouteNote({ ok: false, why: 'denied', reason: 'git push is planestro\'s to run.' })).toMatch(/would refuse this command too \(git push is planestro's to run\.\)\. Do not send the worker to run_heavy/);
   });
 });
 

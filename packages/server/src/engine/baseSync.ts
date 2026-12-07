@@ -214,8 +214,11 @@ export class BaseSync {
       // Activity, and HH-610's fix for a red run was lost while CI ran the failing code again. The pipeline syncs after it.
       const message = opts.unblock?.message?.trim();
       if (message && fm.blocked_reason !== 'sync_conflict') {
-        await this.ctx.unblock(id, message, by, { fresh });
-        return `in review, so the session resumes with your message${fresh ? ' (a fresh session)' : ''}; the merge pipeline rebases its pull request onto its base once it has committed, before it merges`;
+        // The rebase is tried first (#617): HH-1032 needed a dependency merged since its branch was cut, was resumed without it
+        // and told it had it. The session resumes either way (#486), and is told which it was.
+        const pre = await this.syncBeforeReviewTurn(id, by);
+        await this.ctx.unblock(id, `${pre.note}\n\n${message}`, by, { fresh });
+        return `in review, so the session resumes with your message${fresh ? ' (a fresh session)' : ''}; ${pre.said}`;
       }
       return `in review, so the merge pipeline syncs it: ${await this.ctx.retryOp(id, by, opts.unblock?.message?.trim() || undefined)}`;
     }
@@ -277,6 +280,42 @@ export class BaseSync {
       return `${said}; unblocked${opts.unblock.message?.trim() ? `, and ${fresh ? 'a fresh session starts' : 'the session resumes'} with your message` : ', and the pipeline retries from where it stopped'}`;
     }
     return said;
+  }
+
+  /**
+   * unblock_item with sync_first and a message on a stopped pull request (#617): the worker branch is rebased onto its base
+   * before the session resumes, pushed with a lease as any pushed branch is. Whatever keeps it from that (a conflict, which
+   * is aborted; uncommitted changes; a diverged remote; a held rebase) never keeps the message from the session: the
+   * merge pipeline syncs the pull request after the turn, as before. `note` is for the session, `said` for whoever asked.
+   */
+  private async syncBeforeReviewTurn(id: string, by: 'user' | 'orchestrator'): Promise<{ note: string; said: string }> {
+    const item = this.ctx.store.requireItem(id);
+    const fm = item.file.frontmatter;
+    const base = this.ctx.store.derived(item).base_branch;
+    const not = (why: string): { note: string; said: string } => ({
+      note: `planestro did not rebase your branch before this turn (${why}), so it may lack what has merged into ${base ?? 'its base'} since it was last synced; the merge pipeline rebases it after you commit. If the task needs work your branch does not have, report_blocked and say so: do not copy it in and do not rebase.`,
+      said: `its branch was NOT rebased first (${why}), so it may lack what merged since it was last synced; the merge pipeline rebases its pull request once the session has committed`,
+    });
+    if (!base) return not('the base branch cannot be resolved');
+    if (!fm.worktree || !fm.branch) return not('it has no worktree or branch');
+    if (this.ctx.busyWith(id) || fm.op) return not('a step is running on it');
+    if (fm.op_data?.rebase_continue) return not('a rebase planestro left stopped at a conflict is still held');
+    let out: SyncOutcome | undefined;
+    try {
+      const dir = this.ctx.absWorktree(fm.worktree);
+      if (!(await this.ctx.ports.git.worktreeList(this.ctx.repo)).some((w) => w.path === dir && !w.prunable)) return not(`the worktree ${fm.worktree} is missing`);
+      const { tracked } = await this.ctx.ports.git.dirtyDetail(dir);
+      if (tracked.length) return not(`it has uncommitted changes: ${tracked.slice(0, 5).join(', ')}`);
+      this.ctx.runJob(id, async () => { out = await this.syncBranch(id, by === 'orchestrator' ? 'for the orchestrator, before its session resumes' : 'before its session resumes'); });
+      await this.ctx.jobs.get(id);
+    } catch (e) { return not(`the sync failed: ${(e as Error).message.split('\n')[0]}`); }
+    const r = out as SyncOutcome | undefined;
+    if (!r) return not('the sync stopped; see the Activity log');
+    if (r.kind === 'current') return { note: `Your branch is already on origin/${r.base}.`, said: `its branch is already on origin/${r.base}@${r.baseSha.slice(0, 7)}` };
+    if (r.kind === 'synced') return { note: `planestro rebased your branch onto origin/${r.base} (${r.head.slice(0, 7)}), so it has what has merged there since you started.`, said: `its branch was rebased onto origin/${r.base}@${r.baseSha.slice(0, 7)} first (${r.head.slice(0, 7)}${r.pushed ? ', pushed with --force-with-lease' : ', local only'})` };
+    if (r.kind === 'conflict') return not(`rebasing onto origin/${r.base} conflicted in ${r.files.join(', ')}, and was aborted`);
+    if (r.kind === 'diverged') return not(`the worktree (${r.local.slice(0, 7)}) and the pushed branch (${r.remote.slice(0, 7)}) have diverged`);
+    return not(r.why ? `the rebase ${r.why}` : `files are in the way: ${r.files.slice(0, 5).join(', ')}`);
   }
 
   /**
@@ -429,7 +468,8 @@ export class BaseSync {
     const said = result.done ? ` ("${result.done.slice(0, 200)}")` : '';
     if (cur.status === 'IN_REVIEW') {
       this.ctx.store.mutateItem(id, [
-        { set: { ci_result: 'pending', op_data: { ...rest, needs_session_rebase: false } } },
+        // What the finished rebase replaces is recorded (#594): a held item's push (heldStep) asks for it, since a rebased head no longer descends from the PR's.
+        { set: { ci_result: 'pending', op_data: { ...rest, needs_session_rebase: false, ...(held.expected ? { rebased_from: { remote: held.expected, head } } : {}) } } },
         { activity: { actor: 'app', text: `the session resolved the conflict${said}; planestro continued the rebase onto origin/${base} (${held.base_sha.slice(0, 7)}) and checked it (finished, clean, contains origin/${base}): ${head.slice(0, 7)}${note}. Re-entering the merge pipeline, which pushes it with a lease and waits for CI on the new head` } },
       ], 'engine', { commit: `${id}: rebase conflict resolved` });
       this.ctx.heldPolledAt.delete(id);

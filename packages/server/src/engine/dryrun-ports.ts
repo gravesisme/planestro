@@ -386,6 +386,13 @@ export class DryRunClaudePort implements ClaudePort {
 
   /** Fake orchestrator: approves the plans whose approval was delegated to it, annotates nothing else, and closes with done_with_wake. */
   async runCustomTurn(o: CustomTurnOptions): Promise<TurnResult> {
+    // The advisory evaluator (#569): its one report, with nothing to flag. No worktree is read and nothing is spent.
+    const evaluate = o.mcpTools.find((t) => t.name === 'report_evaluation');
+    if (evaluate) {
+      this.w.log(`Would run the evaluator with ${o.model} in ${o.cwd}: read the item, its plan and the diff, and flag what the diff leaves undone`);
+      await evaluate.handler({ findings: [], summary: '(dry-run) the diff was not read; switch to live mode for a real check' });
+      return { sessionId: `${DRY_RUN_SESSION_PREFIX}eval-${this.w.sha().slice(-6)}`, subtype: 'success', isError: false, costUsd: 0, numTurns: 1, text: 'evaluated (dry-run)' };
+    }
     this.w.log(`Would run an orchestrator wake (${o.label}) with ${o.model}${o.resume ? `, resuming ${o.resume.slice(0, 8)}` : ''}${o.images?.length ? ` with ${o.images.length} image(s)` : ''}`);
     o.onOutput(`(dry-run) wake: ${o.prompt.slice(0, 120).replace(/\n/g, ' ')}…`);
     const approve = o.mcpTools.find((t) => t.name === 'approve_plan');

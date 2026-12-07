@@ -1,5 +1,94 @@
 # Changelog
 
+## 1.4.0 — 2026-12-07
+
+### Fixed
+
+- A grep filter whose quoted pattern holds `.*` no longer parks a command the rules allow (#615):
+  `godot --headless … | grep -vE "^WARNING: .*leaked" | tail -30` asked for a ruling every time under a
+  `Bash(godot --headless*)@worktree` rule, because `.*` was read as a glob that could reach `..`. A word quoted whole is
+  text; one a shell would glob, or one handed to another shell (`sh -c`, `xargs`, `find -exec`), is judged as before.
+- `unblock_item` with `sync_first` and a message on an item in review rebases its branch before the session resumes
+  (#617), pushed with a lease. When it cannot (a conflict, uncommitted changes), the session still gets the message, and
+  both it and the orchestrator are told the branch was not rebased.
+- The local CI gate (`ci.mode: github-or-local`) waits its turn in the heavy-run line when `heavy_runs` is on, and
+  `rerun_ci` runs it again for a head it found red (#616): once per head from the orchestrator, as for a GitHub run.
+- Settings → models can set "Only you approve its plans" (#612): the Add and Edit dialogs had no control for
+  `user_approves_plans`, so a row made there for a paid MCP server let the orchestrator approve its plans with no budget
+  of yours. A row's first MCP server now ticks it, the row shows "you approve its plans", and a row with a server but
+  without it says that the orchestrator may approve its plans.
+- The evaluator no longer reports your own later decisions as beyond scope (#610). It is now shown what the item's
+  Activity recorded after the plan was approved (your decision-card answers, messages and audition picks, approval notes,
+  and what the orchestrator told the worker when it unblocked it) and judges the diff against the latest of them; it
+  still reports a diff that goes against one. While a message or a saved turn waits for the session it does not check,
+  since that diff is about to change.
+- MCP budget: a call the server answered with an error is no longer counted (#598): it is handed back, at most as many
+  as the cap; a timeout or a lost connection stays counted. The worker is told beside the error, and after 3 failures in
+  a row its next call is refused once, in words, so a batch is not sent into the same failure.
+- Plan approval: the MCP budget field is filled when the plan states its budget as a heading or a numbered step (#600),
+  the planner is told the exact line to write, and a number the orchestrator names for a plan that is yours to approve
+  is offered in the field.
+- A queued `run_heavy` says it is queued (#597): Activity and `runners_busy` show what it waits behind, its position and
+  the wait so far; a Codex worker's other planestro tools answer while it is pending, and `report_blocked` is refused
+  over the wait.
+- A runner label is no longer called offline while jobs move on it (#596): a runner a job in progress names counts as
+  online whatever GitHub's runners API lists, and "N of M runners for <label> are offline" is a note in `runner_status` /
+  `runners_busy` and on the item's queue line, never a stall.
+- A server listening on every interface answers the address the machine has now (#599): one that wakes on another
+  network no longer returns 403 until restarted, and a name added to `allowed_hosts` applies to the next request.
+- A held item whose rebase conflict the session resolved is pushed again (#594): the rebased head does not descend from
+  the PR's, so the hold read it as diverged and the PR kept its old head, with no CI, until the hold was released.
+  planestro now pushes its own finished rebase with a lease on the head it rebased from; a branch that moved by
+  itself is still left alone.
+- A merge call that fails or times out no longer blocks an item whose PR did merge (#582): planestro reads the PR and
+  carries on as merged when GitHub reports it `MERGED` on the head it validated, and stops as before otherwise.
+- A turn saved for a session under a usage pause is no longer read as a stalled review (#580): a rebase conflict and a
+  first CI red were handed to their sessions while claude was paused for usage, the review watchdog woke the orchestrator
+  for both, and the wake named tools that refuse an item that is not blocked. The item's Activity now says the turn is
+  saved and what it waits for, the watchdog leaves it alone, a real stall's wake names only tools that take the item, and
+  `message_session` answers whether it started the session's turn or queued the message.
+- Files copied into the main checkout on merge (`worktrees.copy_to_checkout`) and files set aside in `.displaced/` keep
+  their symbolic links (#581): a link is copied or moved as a link, never followed and never dropped. A Python virtual
+  environment (any folder with a `pyvenv.cfg`) is no longer copied into the checkout, since it only runs where it was
+  made; the Activity log names it, and it is still kept in `.displaced/`.
+
+### Added
+
+- An opt-in, advisory evaluator (#569, `evaluator.enabled`, off by default; an item's `evaluate` overrides it): while a
+  pull request waits for CI, one capped, read-only session on a model of your choosing reads the item, its approved plan
+  and the branch's diff and flags what the diff leaves undone or does beyond its scope. The findings are listed on the
+  item above its review, as the evaluator's; they never touch approval, a hold or the merge, and no merge waits for the
+  check. One check per diff (a rebase alone is not a new one); its cost is its own line on the Usage page and in the
+  item's Efficiency panel. A `problem` finding wakes the orchestrator once to judge it (`evaluator.wake_on_problem`, on; nothing is held or
+  blocked for it), and one check may cost at most `evaluator.budget_usd` ($1).
+  The data dir's schema is now 10: a review flag may name no file and says who raised it.
+- Worker MCP servers that sign in with OAuth (#526), such as Suno's: tick **Signs in with OAuth** on an HTTP server and
+  **Sign in** on its card, on the machine running planestro. planestro finds the authorization server, registers itself
+  (or uses a client id you enter), and keeps the login in `planestro.local.yml`, never shown back; it renews it before
+  each turn and under a running one, for Claude and Codex app-server workers alike. A login that is missing or over
+  stops the item as `mcp_auth` instead of starting a session without the server; that stop comes straight to you, and
+  signing in unblocks the items it stopped. **Sign out** deletes the login, refuses a running turn's next call to the
+  server and revokes the login at the provider, saying so when the provider cannot. **Test** says *needs sign-in* apart
+  from *not reached*, and **Import** brings a server that asks for a login across as one to sign in.
+- An item submitted too early can go back to Not yet submitted after work has started and before its pull request exists
+  (#584): the board's **Move to BACKLOG**, the operator MCP's `move_item` and the orchestrator's new `return_to_backlog`
+  stop its turn, drop its hold and block, keep its plan in Notes and leave its worktree and branch in place; with a pull
+  request open it is refused and names Discard.
+- A provider paused by its usage guard is shown on a banner under the top bar with its Retry button on it (#579). It says
+  when its usage window has reset, counts in "Needs you" once only your retry restarts it, and is reported by the operator
+  MCP's `get_state`; pressing Pause or Resume says it does not clear that pause. A reading taken less than 10 minutes
+  before the window resets no longer trips the guard. A named account's guard can now be retried from the board.
+- A permission request handed to the orchestrator says whether the worker's `run_heavy` would run that command as it
+  stands or refuse it too, from the same check `run_heavy` makes, so a denial no longer sends a worker to a tool that turns
+  the command away; `run_heavy`'s own refusal says what it would take (a `heavy_runs.patterns` entry or an allow rule,
+  which only the user adds) (#583).
+- Operator MCP: a supervising session can relay your word for more decisions (#577). With `operator_mcp.allow_models`,
+  `create_item` and `edit_item` may set an item's planner and implementer. `list_questions` and `answer_question_card`
+  answer one of the orchestrator's question cards (posted in its thread, or closed with the answer). With
+  `operator_mcp.allow_card_actions` (off by default), `answer_decision` may pick a card option that carries an action,
+  performed exactly as your tap would and given your words in `word`, which it records, and `answer_audition` records your
+  audition picks. Each is recorded as `[operator]`; off, the refusal says where the setting is.
+
 ## 1.3.2 — 2026-11-18
 
 ### Fixed

@@ -50,6 +50,7 @@ process.stdin.on('end', () => fs.writeFileSync(log+'.stdin-ended','yes'));
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
  const m=JSON.parse(line); fs.appendFileSync(log,JSON.stringify(m)+'\\n');
  if (m.id===100 && m.result?.decision==='accept') { send({id:101,method:'item/tool/call',params:{threadId:'thread',turnId:'turn',callId:'after-approval',tool:'report_done',arguments:{summary:'Approved command completed'}}}); return; }
+ if (mode==='heavy' && (m.id===102 || m.id===103)) return;
  if (m.id===100 || m.id===101) { send({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn'}}}); return; }
  if (m.method==='initialize') send({id:m.id,result:{}});
  if (m.method==='config/read') send({id:m.id,result:{config:{mcp_servers:{}},layers:[{config:{mcp_servers:{unrelated:{command:'never-run'}}},disabledReason:'untrusted'}]}});
@@ -63,6 +64,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if(mode==='unauthorized') { send({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',error:{message:'Your refresh token was revoked.',codexErrorInfo:'unauthorized'}}}}); return; }
   if(mode.endsWith('overloaded')) { if(mode==='command-overloaded') send({method:'item/started',params:{threadId:'thread',turnId:'turn',item:{type:'commandExecution',id:'cmd',command:'ls'}}}); send({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',error:{message:'serverOverloaded',codexErrorInfo:'serverOverloaded'}}}}); return; }
   if(mode==='cap') { send({method:'thread/tokenUsage/updated',params:{threadId:'thread',turnId:'turn',tokenUsage:{total:{inputTokens:200,cachedInputTokens:100,outputTokens:20},last:{totalTokens:120}}}}); return; }
+  if(mode==='heavy') { send({id:100,method:'item/tool/call',params:{threadId:'thread',turnId:'turn',callId:'heavy',tool:'run_heavy',arguments:{commands:['npm run stress']}}}); send({id:102,method:'item/tool/call',params:{threadId:'thread',turnId:'turn',callId:'busy',tool:'runners_busy',arguments:{}}}); send({id:103,method:'item/tool/call',params:{threadId:'thread',turnId:'turn',callId:'act',tool:'append_activity',arguments:{text:'still here'}}}); return; }
   if(mode.startsWith('approval')) send({id:100,method:'item/commandExecution/requestApproval',params:{threadId:mode==='approval-foreign'?'other':'thread',turnId:'turn',command:'network command',cwd:${JSON.stringify(root)},environmentId:'local',...(mode==='approval-scope'?{additionalPermissions:{network:{enabled:true}}}:{})}});
   else send({id:100,method:'item/tool/call',params:{threadId:'thread',turnId:'turn',callId:'call',tool:mode==='plan'?'submit_plan':mode==='skill'?'read_skill':'report_done',arguments:mode==='plan'?{plan:'A synthetic plan'}:mode==='skill'?{name:'release-notes'}:{summary:'Done',attach:['capture.png'],review:'Loop review'}}});
  }
@@ -150,6 +152,22 @@ it('retains complete lost-report arguments and exposes a connection drop', async
   const result = await port.runTurn(o);
   expect(saved).toMatchObject({ tool: 'report_done', args: { summary: 'Done', attach: ['capture.png'], review: 'Loop review' } });
   expect(result.undelivered).toEqual(saved); expect(dropped).toBe(true);
+});
+it("answers a worker's other calls while its run_heavy call is held, and the held call when its run ends (#597)", async () => {
+  // HH-975: runners_busy and append_activity stood behind a 40-minute run_heavy in the port's one-at-a-time chain.
+  const { root, log, port } = fixture('heavy'); const order: string[] = [];
+  let ranOthers!: () => void; const others = new Promise<void>((r) => { ranOthers = r; });
+  const o = options(root);
+  o.tools.run_heavy = async () => { order.push('run_heavy called'); await Promise.race([others, new Promise((r) => setTimeout(r, 3000))]); order.push('run_heavy answered'); return '`npm run stress` exited 0'; };
+  o.tools.runners_busy = async () => { order.push('runners_busy'); return 'TEST-1 (yours): queued'; };
+  o.tools.append_activity = async () => { order.push('append_activity'); ranOthers(); return 'recorded'; };
+  const result = await port.runTurn(o);
+  expect(order).toEqual(['run_heavy called', 'runners_busy', 'append_activity', 'run_heavy answered']);
+  const replies = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.result?.contentItems);
+  // The others were answered first, in the order they came; the held call's answer still reaches the thread.
+  expect(replies.map((r) => r.id)).toEqual([102, 103, 100]);
+  expect(replies[2].result).toEqual({ contentItems: [{ type: 'inputText', text: '`npm run stress` exited 0' }], success: true });
+  expect(result.isError).toBe(false);
 });
 it('subtracts resumed totals, interrupts at its token cap, and restates the sandbox', async () => {
   const { root, log, port } = fixture('cap');

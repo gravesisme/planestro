@@ -1,3 +1,4 @@
+import type { McpLogin } from '../mcpOAuth.ts';
 import { basename, matchesGlob } from 'node:path';
 import type { Runner, RateLimitSnapshot, CodexEffort, CodexTier, TokenSplit, CiAttemptTiming, CiJobTiming } from '@planestro/shared';
 /**
@@ -51,11 +52,14 @@ export interface GitPort {
   dirtyDetail(cwd: string): Promise<{ tracked: string[]; untracked: string[] }>;
   /** Which of `paths` exist as files at `ref`. */
   trackedAt(cwd: string, ref: string, paths: string[]): Promise<string[]>;
-  /** Move files (relative to cwd) into `dest`, keeping their relative paths: set aside, never deleted. */
+  /** Move files (relative to cwd) into `dest`, keeping their relative paths: set aside, never deleted. A symbolic link moves as the link it is. */
   moveAside(cwd: string, paths: string[], dest: string): Promise<void>;
-  /** Copy files (relative to cwd) to the same relative paths under `destRoot`, never over a file with other content. Each copy is checked by size. */
+  /**
+   * Copy files (relative to cwd) to the same relative paths under `destRoot`, never over a file with other content. Each copy is checked by size.
+   * A symbolic link is recreated with the same target text, never followed (#581); a path that would be written through a link of `destRoot` is `collided`.
+   */
   copyInto(cwd: string, paths: string[], destRoot: string): Promise<{ copied: string[]; identical: string[]; collided: string[] }>;
-  /** Every file (tracked, ignored or unknown to git) under the given relative directories or files of `cwd`, as relative paths. */
+  /** Every file and symbolic link (tracked, ignored or unknown to git) under the given relative directories or files of `cwd`, as relative paths. A link is listed, never followed. */
   filesUnder(cwd: string, paths: string[]): Promise<string[]>;
   /** Stage everything in the worktree and commit it; returns the new head. */
   /** `git add -A` and commit, leaving the untracked paths in `leave` out of it. */
@@ -280,6 +284,19 @@ export interface ClaudeTurnExtras {
   fallbackModel?: string;
   /** Servers beyond planestro's own that this session gets, by name, as the SDK takes them. Their tools reach onPermission like any other. */
   mcpServers?: Record<string, McpServerSpec>;
+  /**
+   * The logins of the `mcpServers` that sign in with OAuth (#526), by name. Each server's spec already carries the token
+   * as its `Authorization` header as the turn starts; this is what the port renews it with while the turn runs, in code:
+   * a token about to end is renewed before the call that needs it, and a login that cannot be is said to the worker in words.
+   */
+  mcpLogins?: Record<string, McpLogin>;
+  /**
+   * The engine's judgment of a call to one of `mcpLogins`' servers, before it is made (#526): undefined while the server is
+   * signed in, else what to tell the worker (it was signed out, its login lapsed, its url was edited since the turn began).
+   * A refused call is never made and never counted. `onPermission` asks it too; a port that can stop a call before any
+   * permission rule is read (Claude's PreToolUse hook) asks it there, so no allow rule lets a call through on an ended login.
+   */
+  mcpRefusal?(tool: string): string | undefined;
   /** Recognized aliases of Planestro's operator endpoint, never eligible external tools. */
   operatorHosts?: string[];
   /**
@@ -298,6 +315,12 @@ export interface ClaudeTurnExtras {
   onConnectionDrop?(drop: ConnectionDrop): void;
   /** Each Bash command that ran (not refused, not interrupted), with whether it exited 0 and how long it took (#347). Claude runner only. */
   onCommandRan?(run: { command: string; ok: boolean; ms: number }): void;
+  /**
+   * How each call to one of `mcpServers` that was let through ended (#598), as soon as the port has its result: `ok`, an error
+   * the server answered with, or `lost` (no answer: a timeout, a dropped connection, an interrupt). What it returns is said
+   * to the worker beside the result.
+   */
+  onMcpResult?(result: { tool: string; ok: boolean; error?: string; lost?: boolean }): string | undefined;
 }
 /** A report the session made whose call was lost on the way to planestro (sdk-notes gotcha 11), with the arguments it was made with. */
 export interface UndeliveredReport { tool: 'submit_plan' | 'submit_breakdown' | 'report_done' | 'report_blocked'; args: Record<string, unknown>; error: string }
@@ -371,6 +394,8 @@ export interface CustomToolDef {
   schema: Record<string, unknown>;
   inputSchema?: Record<string, unknown>;
   handler: (args: Record<string, unknown>) => Promise<string>;
+  /** planestro itself holds this call for as long as its wait and its run take (run_heavy): a runner that answers one call at a time answers the others beside it (#597). */
+  held?: boolean;
 }
 export interface CustomTurnOptions {
   label: string;

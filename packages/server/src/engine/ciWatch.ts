@@ -1,10 +1,10 @@
 import { getSection, fenceExternal, timeoutKilledIn } from '@planestro/shared';
-import type { DataStore } from '../store/DataStore.ts';
+import type { DataStore, StoredItem } from '../store/DataStore.ts';
 import type { Ports, TurnPhase, CiQueue, RunnerReport } from './ports.ts';
 import type { BaseSync } from './baseSync.ts';
 import { findWorkflow, infraPatternIn, prSkippedByPaths } from './ciFilters.ts';
 import { TRANSIENT } from './transient.ts';
-import { runnerStatusText, stallOf, recovered, stallWords, LabelProgress, type Quiet, type RunnerStall } from './runners.ts';
+import { runnerStatusText, stallOf, recovered, stallWords, capacityNotes, labelOf, LabelProgress, type Quiet, type RunnerStall } from './runners.ts';
 import { recordCiResult } from '../concurrency.ts';
 
 /**
@@ -33,6 +33,8 @@ export interface CiWatchContext {
   readonly turns: ReadonlyMap<string, unknown>;
   readonly jobs: ReadonlyMap<string, unknown>;
   readonly followUps: ReadonlyMap<string, unknown>;
+  /** Why the item's saved instruction has not started (TurnQueue.pendingTurnWait): one that starts by itself is something coming (#580). */
+  pendingTurnWait(id: string): { why: string; lifts: boolean } | undefined;
   /** The workflow's queue repository-wide, as admission control last read it (#170). */
   readonly ciQueue: CiQueue | undefined;
   /** An epic's red that is likely its base's waits for the base (#204). */
@@ -107,17 +109,9 @@ export class CiWatch {
     const looked = new Set<string>();
     for (const item of this.ctx.store.listItems()) {
       const fm = item.file.frontmatter;
-      if (fm.status !== 'IN_REVIEW' || fm.kind === 'epic' || fm.blocked || fm.awaiting || fm.triage || fm.taken_over || fm.skip_merge || fm.resume_after) continue;
-      if (this.ctx.store.derived(item).flavor === 'external' || fm.op === 'running_local_checks') continue;
-      // Waiting on a sibling's CI (#560): the chain looks at it each tick, and lets it go once that sibling is done.
-      if (fm.op_data?.sibling_ci) continue;
-      // Driven: a session, a step other than a CI wait, or a wait that has not polled yet or last saw its run queued or running.
-      const seen = this.ciSeen.get(item.id);
-      const waiting = this.ciWaits.has(item.id);
-      const driven = this.ctx.turns.has(item.id) || this.ctx.followUps.has(item.id) || (this.ctx.jobs.has(item.id) && !waiting)
-        || (waiting && (!seen || seen.state === 'pending')) || (seen?.state === 'pending' && now - seen.at < 2 * 60_000);
+      if (!this.reviewStallCandidate(item)) continue;
       looked.add(item.id);
-      if (driven) { this.reviewIdleSince.delete(item.id); continue; }
+      if (this.reviewDriver(item.id, now)) { this.reviewIdleSince.delete(item.id); continue; }
       // Undriven across ticks, not between two steps (a restart clears an op a tick before its job starts again).
       const since = this.reviewIdleSince.get(item.id) ?? now;
       this.reviewIdleSince.set(item.id, since);
@@ -132,10 +126,69 @@ export class CiWatch {
       this.ctx.note('warn', `${item.id}: in review with nothing moving it for ${idleMin} min; waking the orchestrator`);
       this.ctx.wakeOrchestrator('review_stalled', item.id, {
         idle_min: idleMin, ci_result: fm.ci_result ?? 'none', ...(run?.url ? { run: run.url } : {}), head: fm.ci_head_sha ?? '', last_activity: last.text,
-        note: 'Nothing is driving this item: no CI run is queued or running, no session turn, no stop. Read its Activity and CI, then act (rerun_ci, retry_op, message_session, unblock_item) or ask the user.',
+        note: this.reviewStallNote(item.id),
       });
     }
     for (const id of this.reviewIdleSince.keys()) if (!looked.has(id)) this.reviewIdleSince.delete(id);
+  }
+
+  /** An item the review watchdog looks at: a worker's pull request in review that no stop, hold, person or wait accounts for. */
+  private reviewStallCandidate(item: StoredItem): boolean {
+    const fm = item.file.frontmatter;
+    if (fm.status !== 'IN_REVIEW' || fm.kind === 'epic' || fm.blocked || fm.awaiting || fm.triage || fm.taken_over || fm.skip_merge || fm.resume_after) return false;
+    if (this.ctx.store.derived(item).flavor === 'external' || fm.op === 'running_local_checks') return false;
+    // Waiting on a sibling's CI (#560): the chain looks at it each tick, and lets it go once that sibling is done.
+    return !fm.op_data?.sibling_ci;
+  }
+
+  /**
+   * What is driving an item in review, in words, or undefined when nothing is: a session, a step other than a CI wait, a wait
+   * that has not polled yet or last saw its run queued or running, or a turn saved for its session that starts by itself (#580:
+   * one held back by a usage pause is not a stall, and no tool of the orchestrator's starts it sooner).
+   */
+  private reviewDriver(id: string, now = Date.now()): string | undefined {
+    if (this.ctx.turns.has(id)) return 'its session is in a turn';
+    const seen = this.ciSeen.get(id);
+    const waiting = this.ciWaits.has(id);
+    if (this.ctx.followUps.has(id) || (this.ctx.jobs.has(id) && !waiting)) return 'a step is running on it';
+    if ((waiting && (!seen || seen.state === 'pending')) || (seen?.state === 'pending' && now - seen.at < 2 * 60_000)) return 'its CI run is queued or running';
+    const saved = this.ctx.pendingTurnWait(id);
+    return saved?.lifts ? `a turn is saved for its session and starts by itself (${saved.why})` : undefined;
+  }
+
+  /**
+   * What a `review_stalled` wake says can be done, for the item as it is (#580). The item is not blocked, so unblock_item,
+   * retry_op and sync_with_base refuse it: the wake named them, and HH-835 and HH-844's orchestrator went through all three
+   * before it found the one that takes such an item. Only tools that do are named, each with what it needs.
+   */
+  private reviewStallNote(id: string): string {
+    const fm = this.ctx.store.requireItem(id).file.frontmatter;
+    const od = fm.op_data ?? {};
+    const saved = this.ctx.pendingTurnWait(id);
+    const held = od.rebase_continue as { conflicts?: string[]; base?: string } | undefined;
+    const red = (od.last_red ?? od.last_cancelled) as { runId?: number; sha?: string } | undefined;
+    const lines = ['Nothing is driving this item: no CI run is queued or running, no session turn is running or about to start, and it has no stop. Read its Activity and CI first.'];
+    if (saved) lines.push(`A turn is saved for its session and will not start as things are: ${saved.why}. That is what to put right (set_item_fields for a model), or the user's to hear of.`);
+    lines.push('It is not blocked, so unblock_item, retry_op and sync_with_base refuse it. What takes it as it is:');
+    lines.push(`- message_session: ${saved ? 'your message joins that saved turn' : 'nothing is live on it, so your message starts its session\'s turn now (the tool\'s answer says whether it started or was saved behind a pause)'}. Say what the session should do${held ? `: a rebase onto origin/${held.base ?? 'its base'} is left stopped at a conflict in ${(held.conflicts ?? []).join(', ') || 'its files'}, so say how those files should go (it edits only them; planestro continues the rebase, checks it and pushes it)` : fm.ci_result === 'red' ? ': CI is red, so say what failed and what to fix (it commits; planestro pushes it and CI runs again)' : ''}.`);
+    if (red?.runId && red.sha && red.sha === fm.ci_head_sha) lines.push(`- rerun_ci: run ${red.runId} for this head is on record as ${od.last_red ? 'red' : 'cancelled'}; for a flake, or a run that was cancelled, never for a failure the change caused.`);
+    lines.push('- mark_blocked with the reason, or ask_user_decision, when it is the user\'s to decide.');
+    return lines.join('\n');
+  }
+
+  /**
+   * Whether a `review_stalled` wake still holds when the orchestrator reads it (#580): a wake waits in its queue while the
+   * orchestrator is busy or its own provider is paused, and HH-835's and HH-844's were read as their fix turns started.
+   * Returns what the item is doing now when it is no longer a stall, undefined when it still is.
+   */
+  reviewStallOver(id: string): string | undefined {
+    const item = this.ctx.store.getItem(id);
+    if (!item) return 'the item is gone';
+    const fm = item.file.frontmatter;
+    if (fm.status !== 'IN_REVIEW') return `it is ${fm.status} now`;
+    if (fm.blocked) return `it is blocked now (${fm.blocked_reason}), which has its own triage`;
+    if (!this.reviewStallCandidate(item)) return fm.taken_over ? 'the user has taken it over' : fm.skip_merge ? 'it is held out of the merge queue now' : fm.awaiting ? `it is awaiting ${fm.awaiting} now` : 'it is waiting on something planestro knows of';
+    return this.reviewDriver(id);
   }
 
   /**
@@ -265,7 +318,7 @@ export class CiWatch {
     if (source === 'github' && ci?.runId) this.sawCi(id, { state: 'failure', ...ci, sha: headSha }, log);
     this.ctx.store.mutateItem(id, [
       { unset: ['op', 'op_started_at'] },
-      { set: { ci_result: 'red', ci_failed_count: count, op_data: { ...(fm.op_data ?? {}), last_red: { runId: ci?.runId, sha: headSha, ...(ci?.attempt ? { attempt: ci.attempt } : {}) } } } },
+      { set: { ci_result: 'red', ci_failed_count: count, op_data: { ...(fm.op_data ?? {}), last_red: source === 'local' ? { sha: headSha, local: true } : { runId: ci?.runId, sha: headSha, ...(ci?.attempt ? { attempt: ci.attempt } : {}) } } } },
       { activity: { actor: 'app', text: `CI red (${source}, attempt ${count}) for ${headSha.slice(0, 7)}${ci?.url ? ` ${ci.url}` : ''}` } },
     ], 'engine', { commit: `${id}: CI red (${count})` });
     this.ctx.store.journal.end(opId, id, 'failed', { reason: 'ci_red', count });
@@ -366,7 +419,15 @@ export class CiWatch {
     return r;
   }
   /** A label with every runner busy is a stall only once nothing has started or finished on it for longer than a job may run (ci.timeout_min). */
-  private quiet(): Quiet { const now = this.ciNow(); return { quietMin: (label) => this.progress.quietMin(label, now), windowMin: this.ctx.store.config.ci.timeout_min }; }
+  private quiet(): Quiet { const now = this.ciNow(); return { quietMin: (label) => this.progress.quietMin(label, now), startedMin: (label) => this.progress.startedMin(label, now), windowMin: this.ctx.store.config.ci.timeout_min }; }
+  /** The runners as runner_status, runners_busy and the runner_stalled wake say them: a label a job started on inside the window is never OFFLINE (#596). */
+  runnersSaid(r: { report: RunnerReport; at: string }): string { this.progress.observe(r.report, this.ciNow()); return runnerStatusText(r.report, this.ctx.github, r.at, this.quiet()); }
+  /** Some of the runners the run's jobs wait for are offline while another works (#596): said beside the queue, never as a stall. */
+  private async capacityNote(runId: number | undefined): Promise<string> {
+    const r = runId ? await this.readRunners() : undefined;
+    const labels = new Set(r?.report.jobs.filter((j) => j.runId === runId).map((j) => labelOf(j.labels)));
+    return [...labels].flatMap((l) => capacityNotes(r!.report, l)).map((c) => `; ${c}`).join('');
+  }
   /** The marker an item carries while it waits on a stalled label; one already woken for that label joins it without a wake of its own. */
   stallMark(stall: RunnerStall): RunnerStall & { at: string; woken?: boolean } {
     const woken = this.runnerStalls().some((g) => g.label === stall.label && g.woken);
@@ -418,7 +479,7 @@ export class CiWatch {
         this.ctx.note('warn', `${said}: ${g.items.join(', ')} are waiting on it`);
         this.ctx.wakeOrchestrator('runner_stalled', undefined, {
           runner: `${said}: ${g.items.join(', ')} ${g.items.length === 1 ? 'is' : 'are'} waiting on it (${blocked} blocked ci_timeout, ${g.items.length - blocked} still waiting for a runner)`,
-          runners: r ? runnerStatusText(r.report, this.ctx.github, r.at) : '(could not read the runners)',
+          runners: r ? this.runnersSaid(r) : '(could not read the runners)',
           policy: 'One signal for every item waiting on this runner label, instead of a triage each. Do not re-run or retry them one by one: once a runner for it takes a job again, planestro sends the blocked ones back to waiting for CI by itself. Judge what the runner needs (a machine asleep or offline, a billing block, a job hung on a busy runner) from runner_status; if it needs a person, ask the user once (ask_user) for all of them.',
         });
       }
@@ -550,7 +611,7 @@ export class CiWatch {
         if (elapsedMin >= 30 && elapsedMin - queueNoted >= 60) {
           queueNoted = elapsedMin;
           const q = await this.ctx.refreshCiQueue();
-          this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `CI run for ${sha.slice(0, 7)} has waited ${Math.round(elapsedMin)} min for a runner${q ? ` (${q.queued} queued, ${q.running} running)` : ''}; it is queued, not failing` } }], 'engine');
+          this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `CI run for ${sha.slice(0, 7)} has waited ${Math.round(elapsedMin)} min for a runner${q ? ` (${q.queued} queued, ${q.running} running)` : ''}; it is queued, not failing${await this.capacityNote(ci.runId)}` } }], 'engine');
         }
       }
       else if (elapsedMin > cfg.timeout_min) return 'timeout';
@@ -584,6 +645,7 @@ export class CiWatch {
     const fm = this.ctx.store.getItem(id)?.file.frontmatter;
     if (!fm) return `there is no item ${id}`;
     if (fm.status !== 'IN_REVIEW' || !fm.pr) return `${id} has no pull request in review`;
+    if ((fm.op_data?.last_red as { local?: boolean } | undefined)?.local) return null;
     if (!(fm.op_data?.last_red as { runId?: number } | undefined)?.runId && !(fm.op_data?.last_cancelled as { runId?: number } | undefined)?.runId) return `${id} has no red or cancelled CI run on record`;
     return null;
   }
@@ -597,8 +659,9 @@ export class CiWatch {
     const waiting = this.ciWaits.has(id) && !this.ctx.turns.has(id);
     const busy = this.ctx.busyWith(id); if (busy && !waiting) return `not now: ${busy} (a CI wait that is still running is not red)`;
     if (waiting) return this.rerunUnderWait(id, by);
-    const red = (fm.op_data?.last_red ?? fm.op_data?.last_cancelled) as { runId?: number; sha?: string } | undefined;
+    const red = (fm.op_data?.last_red ?? fm.op_data?.last_cancelled) as { runId?: number; sha?: string; local?: boolean } | undefined;
     const cancelled = !fm.op_data?.last_red;
+    if (!cancelled && red?.local && red.sha) return this.rerunLocalGate(id, by, red.sha);
     if (!red?.runId || !red.sha) return `not possible: ${id} has no red or cancelled CI run on record`;
     const view = await this.ctx.ports.gh.prView(this.ctx.github, fm.pr);
     if (view.headRefOid !== red.sha) return `not possible: the head moved to ${view.headRefOid.slice(0, 7)} after run ${red.runId} (${red.sha.slice(0, 7)}); the new head's own run is what counts`;
@@ -621,6 +684,30 @@ export class CiWatch {
     ], by, { commit: `${id}: re-run CI` });
     this.ctx.poke();
     return `${cancelled ? 're-running cancelled run' : 're-running the failed jobs of run'} ${red.runId} (attempt ${attempt}); its verdict is the one that counts`;
+  }
+
+  /**
+   * rerunCi for a head the local gate found red (#616): GitHub has no run to re-run, so the item goes back to its CI wait
+   * for the same head, which runs the gate again (in the heavy-run line) for as long as Actions gives it no run. HH-1016's
+   * gate went red on rc=137 timeouts beside other workers' runs, and the only way to a new run was a cosmetic commit.
+   * Once per head from the orchestrator, as for a GitHub run; a red again counts as a failure again.
+   */
+  private async rerunLocalGate(id: string, by: 'user' | 'orchestrator', sha: string): Promise<string> {
+    const fm = this.ctx.store.requireItem(id).file.frontmatter;
+    const cfg = this.ctx.store.config.ci;
+    if (cfg.mode !== 'github-or-local' || !cfg.local_check_command) return `not possible: ${sha.slice(0, 7)} went red on the local gate, and no local check is configured any more (ci.mode github-or-local with ci.local_check_command)`;
+    const view = await this.ctx.ports.gh.prView(this.ctx.github, fm.pr!);
+    if (view.headRefOid !== sha) return `not possible: the head moved to ${view.headRefOid.slice(0, 7)} after the local gate ran for ${sha.slice(0, 7)}; the new head's own run is what counts`;
+    const prev = fm.op_data?.ci_rerun as { sha?: string; by?: string } | undefined;
+    if (by === 'orchestrator' && prev?.sha === sha && prev.by !== 'app') return `not possible: you already re-ran the local gate once for ${sha.slice(0, 7)}; a second red on the same head is the user's to judge (or the session's to fix). If something has changed since (the machine is free now), leave ask_user_decision with an option carrying action { tool: "rerun_ci", args: { id: "${id}" } }: their tap re-runs it`;
+    const { last_red: _red, last_cancelled: _cancelled, ...od } = fm.op_data ?? {};
+    this.ctx.store.mutateItem(id, [
+      { unset: ['blocked', 'blocked_reason', 'triage', ...(fm.awaiting === 'user' ? ['awaiting', 'awaiting_data'] : [])] },
+      { set: { ci_result: 'pending', ci_head_sha: sha, op: 'awaiting_ci', op_started_at: this.ctx.now(), op_data: { ...od, ci_rerun: { sha, by, local: true } } } },
+      { activity: { actor: by, text: `re-running the local gate for ${sha.slice(0, 7)} (GitHub has no run to re-run); waiting for that run` } },
+    ], by, { commit: `${id}: re-run the local gate` });
+    this.ctx.poke();
+    return `re-running the local gate (\`${cfg.local_check_command}\`) for ${sha.slice(0, 7)}: it runs once GitHub Actions again gives this head no run, after any heavy run ahead of it; its verdict is the one that counts`;
   }
 
   /**

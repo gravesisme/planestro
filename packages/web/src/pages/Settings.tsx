@@ -266,8 +266,9 @@ function Control({ def, value, state }: { def: SettingDef; value: unknown; state
       const known = findModel(cfg, value as string);
       const models = cfg.models.filter((m) => !m.external && (!def.planners || canPlan(m)));
       return (
-        <div className="ctl"><select aria-label={def.label} value={known?.id ?? (value as string)} onChange={(e) => void save(def, e.target.value)}>
-          {!known && <option value={value as string}>{String(value)}</option>}
+        <div className="ctl"><select aria-label={def.label} value={known?.id ?? (value as string | undefined) ?? ''} onChange={(e) => void save(def, e.target.value || null)}>
+          {def.unset && <option value="">{def.unset}</option>}
+          {!known && value !== undefined && <option value={value as string}>{String(value)}</option>}
           {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
         </select></div>
       );
@@ -476,7 +477,7 @@ function SectionsCtl({ def, value }: { def: SettingDef; value: ReleaseSectionDef
 
 // ---- models
 
-function ModelsCtl({ state }: { state: State }) {
+export function ModelsCtl({ state }: { state: State }) {
   const cfg = state.config;
   const [editing, setEditing] = useState<ModelDef | 'new'>();
   const problems = fallbackProblems(cfg);
@@ -494,10 +495,11 @@ function ModelsCtl({ state }: { state: State }) {
               <h4>{m.label}
                 {m.external ? <span className="chip">external (watched)</span> : out ? <span className="chip warn" title={out.reason}>out until {fmtTime(out.until)}</span> : <span className="chip ok">available</span>}
                 {m.hold_for_review && <span className="chip">holds PRs for your review</span>}
+                {m.user_approves_plans && <span className="chip">you approve its plans</span>}
                 {m.engine_commits && <span className="chip">planestro commits for it</span>}
                 {runner === 'codex' && m.skills && <span className="chip">project skills</span>}
                 {runner === 'codex' && m.native_images && <span className="chip">image tool</span>}
-                {m.mcp.length > 0 && <span className="chip">MCP: {m.mcp.join(', ')}{m.mcp_calls_per_item ? ` (≤${m.mcp_calls_per_item} calls)` : ''}</span>}
+                {m.mcp.length > 0 && <span className="chip">MCP: {m.mcp.join(', ')}{m.user_approves_plans ? ' (your budget per item)' : m.mcp_calls_per_item ? ` (≤${m.mcp_calls_per_item} calls)` : ''}</span>}
               </h4>
               <div className="facts">
                 <span>runner <b>{runner === 'claude' ? 'Claude' : 'Codex'}</b></span>
@@ -505,6 +507,7 @@ function ModelsCtl({ state }: { state: State }) {
                 {runner === 'codex' && <span>effort <b>{m.codex_effort ?? 'model default'}</b> · tier <b>{m.codex_tier ?? 'Codex default'}</b></span>}
                 <span>{canPlan(m) ? 'plans and implements' : m.external ? 'not run by planestro' : 'implements only'}{roles(m) ? ` · ${roles(m)}` : ''}</span>
                 {chain.length > 1 && <span>out of usage → <b>{chain.slice(1).map((x) => x.label).join(' → ')}</b></span>}
+                {m.mcp.length > 0 && !m.user_approves_plans && !m.external && <span>the orchestrator may approve its plans: its {m.mcp.join(', ')} calls need no budget of yours{m.mcp_calls_per_item ? '' : ', and nothing caps them'}</span>}
                 <span className="mono dim">id {m.id}</span>
               </div>
             </div>
@@ -530,6 +533,8 @@ function ModelDialog({ cfg, model, mcpNames, onClose }: { cfg: Config; model?: M
   const runner = m.runner ?? 'claude';
   const fallbacks = cfg.models.filter((x) => x.id !== m.id && (x.runner ?? 'claude') === runner && !x.external);
   const servers = [...new Set([...mcpNames, ...(m.mcp ?? [])])];
+  // A row's first MCP server makes its plans the user's to approve (#612: the spend control of #157), unless they already chose.
+  const tick = (s: string, on: boolean) => set({ mcp: on ? [...(m.mcp ?? []), s] : (m.mcp ?? []).filter((x) => x !== s), ...(on && !(m.mcp ?? []).length && m.user_approves_plans === undefined ? { user_approves_plans: true } : {}) });
   const submit = async () => {
     const id = (m.id ?? '').trim();
     if (!id || !m.label?.trim()) { complain('A model needs an id and a label'); return; }
@@ -559,9 +564,11 @@ function ModelDialog({ cfg, model, mcpNames, onClose }: { cfg: Config; model?: M
         {runner === 'codex' && <label className="check"><input type="checkbox" checked={m.skills ?? false} onChange={(e) => set({ skills: e.target.checked })} /> Give its workers the project's skills <span className="muted">(.claude/skills)</span></label>}
         <label className="check"><input type="checkbox" checked={m.external ?? false} onChange={(e) => set({ external: e.target.checked })} /> External: not run by planestro, its items are only watched</label>
         {(runner === 'claude' || m.codex_transport === 'app-server') && <fieldset><legend className="small muted">MCP servers its sessions get {servers.length ? '' : '(none on this machine: add one under Access → MCP servers)'}</legend>
-          {servers.map((s) => <label key={s} className="check"><input type="checkbox" checked={(m.mcp ?? []).includes(s)} onChange={(e) => set({ mcp: e.target.checked ? [...(m.mcp ?? []), s] : (m.mcp ?? []).filter((x) => x !== s) })} /> {s}</label>)}
+          {servers.map((s) => <label key={s} className="check"><input type="checkbox" checked={(m.mcp ?? []).includes(s)} onChange={(e) => tick(s, e.target.checked)} /> {s}</label>)}
           {(m.mcp ?? []).length > 0 && <label>Calls per item <input type="number" min={1} value={m.mcp_calls_per_item ?? ''} placeholder="no cap" onChange={(e) => set({ mcp_calls_per_item: e.target.value ? Number(e.target.value) : undefined })} /></label>}
+          {(m.mcp ?? []).length > 0 && <p className="small muted" style={{ margin: 0 }}>{m.user_approves_plans ? 'Each item makes only the calls you budget when you approve its plan; none before that.' : `The orchestrator may approve its plans, and an item may make ${m.mcp_calls_per_item ? `up to ${m.mcp_calls_per_item} calls` : 'any number of calls'} with no budget of yours.`}</p>}
         </fieldset>}
+        <label className="check"><input type="checkbox" checked={m.user_approves_plans ?? false} onChange={(e) => set({ user_approves_plans: e.target.checked })} /> <span>Only you approve its plans <span className="muted">(never the orchestrator; with an MCP server, you set each item's call budget then)</span></span></label>
         <div className="row">
           {model && <ActionButton type="button" className="danger" working="Removing…" onAct={() => { if (confirm(`Remove ${model.label}? Only possible while no default, fallback or open item uses it.`)) return act(() => api.removeModel(model.id)).then((r) => r && onClose()); }}>Remove</ActionButton>}
           <span className="grow" /><button type="button" onClick={onClose}>Cancel</button><ActionButton type="submit" className="primary" working="Saving…" onAct={submit}>{model ? 'Save' : 'Add'}</ActionButton>
@@ -583,7 +590,16 @@ function McpServersCtl({ state }: { state: State }) {
   const test = async (name: string) => {
     setTests((t) => ({ ...t, [name]: 'Connecting…' }));
     const r = await act(() => api.testMcpServer(name));
-    setTests((t) => ({ ...t, [name]: !r ? 'Could not run the test' : r.ok ? `Connected: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}${r.tools.length ? ` (${r.tools.slice(0, 8).join(', ')}${r.tools.length > 8 ? ', …' : ''})` : ''}` : `Failed: ${r.error}` }));
+    setTests((t) => ({ ...t, [name]: !r ? 'Could not run the test' : r.ok ? `Connected: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}${r.tools.length ? ` (${r.tools.slice(0, 8).join(', ')}${r.tools.length > 8 ? ', …' : ''})` : ''}` : r.needs_sign_in ? `Needs sign-in: ${r.error}` : `Not reached: ${r.error}` }));
+  };
+  // A sign-in (#526) happens at the provider, in the browser: the server answers its page, opened in a tab of its own. The link
+  // stays here in case the browser blocked the tab; the provider sends that tab back to planestro, and the row updates by itself.
+  const [links, setLinks] = useState<Record<string, { url: string; until: string }>>({});
+  const signIn = async (name: string) => {
+    const r = await act(() => api.signInMcpServer(name));
+    if (!r) return;
+    setLinks((l) => ({ ...l, [name]: { url: r.url, until: r.expires_at } }));
+    window.open(r.url, '_blank', 'noopener,noreferrer');
   };
   return (
     <div className="models">
@@ -591,26 +607,34 @@ function McpServersCtl({ state }: { state: State }) {
         const off = s.enabled === false;
         const by = users(name);
         const keys = Object.keys(s.url ? s.headers ?? {} : s.env ?? {});
+        // A login is one made for the url the server names now (#526); the page sees that it is set, never the tokens.
+        const oauth = s.url ? s.oauth : undefined;
+        const signedIn = Boolean(oauth?.tokens && oauth.tokens.url === s.url);
         return (
           <div className="model" key={name}>
             <div>
               <h4>{name}
                 {off ? <span className="chip warn">off</span> : <span className="chip ok">on</span>}
                 <span className="chip">{s.url ? 'HTTP' : 'stdio'}</span>
+                {oauth && (signedIn ? <span className="chip ok">signed in</span> : <span className="chip warn">needs sign-in</span>)}
                 {s.source && <span className="chip">from {s.source}</span>}
               </h4>
               <div className="facts">
                 <span className="mono" style={{ overflowWrap: 'anywhere' }}>{s.url ?? [s.command, ...(s.args ?? [])].join(' ')}</span>
                 {keys.length > 0 && <span>{s.url ? 'headers' : 'env'} <b className="mono">{keys.join(', ')}</b></span>}
+                {oauth && <span>{signedIn ? `OAuth: signed in ${fmtTime(oauth.tokens!.obtained_at)}${oauth.tokens!.refresh_token ? ', renewed by planestro' : oauth.tokens!.expires_at ? `, until ${fmtTime(oauth.tokens!.expires_at)}` : ''}` : `OAuth: ${oauth.lapsed ?? (oauth.tokens ? 'its url changed since it was signed in' : 'not signed in yet')}`}</span>}
                 <span>{by.length ? `used by ${by.join(', ')}` : 'no model lists it'}</span>
               </div>
             </div>
             <div className="acts">
+              {oauth && <ActionButton className={signedIn ? 'small' : 'small primary'} title="Opens the provider's sign-in page; it sends you back here. Only on the machine running planestro." working="Starting…" onAct={() => signIn(name)}>{signedIn ? 'Sign in again' : 'Sign in'}</ActionButton>}
+              {oauth && signedIn && <ActionButton className="small" title={by.length ? `Items of ${by.join(', ')} stop as mcp_auth until it is signed in again; signing in sends them on` : 'Forget this login and revoke it at the provider'} working="Signing out…" onAct={() => { if (confirm(`Sign ${name} out? planestro forgets its login${by.length ? `, and items of ${by.join(', ')} stop until it is signed in again` : ''}. A turn running now is refused its next call to ${name}, and the provider is asked to revoke the login.`)) return act(() => api.signOutMcpServer(name)).then((r) => { setLinks(({ [name]: _used, ...rest }) => rest); if (r) useStore.getState().flash(r.said); }); }}>Sign out</ActionButton>}
               <ActionButton className="small" working="Testing…" onAct={() => test(name)}>Test</ActionButton>
               <button className="small" onClick={() => setEditing(name)}>Edit</button>
               <ActionButton className="small" title={off ? '' : 'Models that list it stop as mcp_missing until it is on again'} working="Saving…" onAct={() => act(() => api.putMcpServer(name, { enabled: off }))}>{off ? 'Turn on' : 'Turn off'}</ActionButton>
               <ActionButton className="small danger" disabled={by.length > 0} title={by.length ? `Take it off ${by.join(', ')} first` : 'Remove'} working="Removing…" onAct={() => { if (confirm(`Remove the MCP server ${name} and its keys from planestro.local.yml?${s.source ? ` It will not be imported from ${s.source} again.` : ''}`)) return act(() => api.removeMcpServer(name)); }}>Remove</ActionButton>
             </div>
+            {oauth && !signedIn && links[name] && new Date(links[name].until).getTime() > Date.now() && <div className="desc" role="status" style={{ overflowWrap: 'anywhere' }}>Sign in at <a href={links[name].url} target="_blank" rel="noopener noreferrer">{hostOf(links[name].url)}</a> in the tab that opened (or open it from here), until {new Date(links[name].until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It sends you back to planestro.</div>}
             {tests[name] && <div className="desc" role="status" style={{ overflowWrap: 'anywhere' }}>{tests[name]}</div>}
           </div>
         );
@@ -677,6 +701,8 @@ function PairingCodeCard({ code }: { code: PairingCode }) {
   );
 }
 
+const hostOf = (url: string) => { try { return new URL(url).host; } catch { return 'the provider'; } };
+
 type KeyRow = { key: string; value: string; kept: boolean };
 const rowsOf = (m: Record<string, string> | undefined): KeyRow[] => Object.keys(m ?? {}).map((key) => ({ key, value: '', kept: true }));
 
@@ -688,6 +714,11 @@ function McpDialog({ name, server, taken, onClose }: { name?: string; server?: S
   const [url, setUrl] = useState(server?.url ?? '');
   const [env, setEnv] = useState<KeyRow[]>(server?.url ? [] : rowsOf(server?.env));
   const [headers, setHeaders] = useState<KeyRow[]>(server?.url ? rowsOf(server?.headers) : []);
+  // OAuth (#526): on or off, and for a server that registers no client by itself, the client it was given.
+  const [oauth, setOauth] = useState(Boolean(server?.url && server.oauth));
+  const [clientId, setClientId] = useState(server?.oauth?.client_id ?? '');
+  const [clientSecret, setClientSecret] = useState('');
+  const [scope, setScope] = useState(server?.oauth?.scope ?? '');
   const was = kind === 'http' ? (server?.url ? Object.keys(server.headers ?? {}) : []) : (server?.url ? [] : Object.keys(server?.env ?? {}));
   const submit = async () => {
     const n = id.trim();
@@ -696,7 +727,9 @@ function McpDialog({ name, server, taken, onClose }: { name?: string; server?: S
     const rows = kind === 'http' ? headers : env;
     const patch: Record<string, string | null> = Object.fromEntries(was.filter((k) => !rows.some((r) => r.kept && r.key === k)).map((k) => [k, null]));
     for (const r of rows) if (r.key.trim()) patch[r.key.trim()] = r.value;
-    const body: McpServerBody = kind === 'http' ? { url: url.trim(), headers: patch } : { command: command.trim(), args: args.split('\n').map((a) => a.trim()).filter(Boolean), env: patch };
+    const body: McpServerBody = kind === 'http'
+      ? { url: url.trim(), headers: patch, oauth: oauth ? { client_id: clientId.trim() || null, client_secret: clientId.trim() ? clientSecret : null, scope: scope.trim() || null } : false }
+      : { command: command.trim(), args: args.split('\n').map((a) => a.trim()).filter(Boolean), env: patch };
     if (await act(() => api.putMcpServer(n, body))) onClose();
   };
   const rows = kind === 'http' ? headers : env;
@@ -721,6 +754,18 @@ function McpDialog({ name, server, taken, onClose }: { name?: string; server?: S
           ))}
           <div><button type="button" className="small" onClick={() => setRows([...rows, { key: '', value: '', kept: false }])}>{kind === 'http' ? 'Add a header' : 'Add a variable'}</button></div>
         </fieldset>
+        {kind === 'http' && <fieldset><legend className="small muted">Sign-in</legend>
+          <label className="check"><input type="checkbox" checked={oauth} onChange={(e) => setOauth(e.target.checked)} /> Signs in with OAuth: no key, you sign in at the provider</label>
+          {oauth && <>
+            <p className="small muted" style={{ margin: 0 }}>Save, then <b>Sign in</b> on the server's row, on this machine. planestro keeps the login in planestro.local.yml, never shows it back, and renews it before each turn.</p>
+            <details className="small" open={Boolean(clientId || scope)}><summary>The provider gave you a client id</summary>
+              <p className="small muted" style={{ margin: '4px 0' }}>Only for a provider that registers no client by itself: register an app there with the redirect URI <span className="mono" style={{ overflowWrap: 'anywhere' }}>http://localhost:&lt;port&gt;/oauth/callback</span> (planestro's own port, 4300 unless you changed it; Sign in names it exactly) and enter what it gave you.</p>
+              <label>Client id <input className="mono" value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="registered automatically when empty" /></label>
+              <label>Client secret <input type="password" autoComplete="off" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={server?.oauth?.client_secret ? 'set: leave empty to keep' : 'none for a public client'} /></label>
+              <label>Scope <input className="mono" value={scope} onChange={(e) => setScope(e.target.value)} placeholder="what the server asks for when empty" /></label>
+            </details>
+          </>}
+        </fieldset>}
         <div className="row"><span className="grow" /><button type="button" onClick={onClose}>Cancel</button><ActionButton type="submit" className="primary" working="Saving…" onAct={submit}>{name ? 'Save' : 'Add'}</ActionButton></div>
       </form>
     </div>
@@ -735,16 +780,22 @@ function McpImportDialog({ onClose }: { onClose: () => void }) {
   const [pick, setPick] = useState<Set<string>>(new Set());
   const keyOf = (c: McpImportCandidate) => `${c.source}:${c.name}`;
   useEffect(() => { void act(() => api.mcpImportCandidates()).then((r) => { if (!r) { onClose(); return; } setFound(r.candidates); setPick(new Set(r.candidates.filter((c) => c.status === 'new').map(keyOf))); }); }, []);
-  const submit = async () => { if (await act(() => api.importMcpServers([...pick]))) onClose(); };
+  const submit = async () => {
+    const r = await act(() => api.importMcpServers([...pick]));
+    if (!r) return;
+    // A server that signs in comes across without its login (#526): say which, so the next step is not a failed turn.
+    if (r.needs_sign_in.length) useStore.getState().flash(`${r.needs_sign_in.join(', ')}: imported, ${r.needs_sign_in.length > 1 ? 'they need' : 'it needs'} signing in (Sign in on ${r.needs_sign_in.length > 1 ? 'their rows' : 'its row'})`);
+    onClose();
+  };
   return (
     <div className="dialog" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <form className="model-form" onSubmit={(e) => e.preventDefault()} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
         <h3 style={{ margin: 0 }}>Import MCP servers</h3>
-        <p className="small muted" style={{ margin: 0 }}>From <code>~/.claude.json</code> (yours and this project's) and <code>~/.codex/config.toml</code> on this machine. Their keys are copied into planestro.local.yml and never shown here. No model gets one until you list it on the model.</p>
+        <p className="small muted" style={{ margin: 0 }}>From <code>~/.claude.json</code> (yours and this project's) and <code>~/.codex/config.toml</code> on this machine. Their keys are copied into planestro.local.yml and never shown here; a server that signs in with OAuth comes across without its login, to sign in here. No model gets one until you list it on the model.</p>
         {!found ? <p className="small muted">Reading…</p> : !found.length ? <p className="small muted">Neither file lists an MCP server.</p> : found.map((c) => (
           <label key={keyOf(c)} className="check" style={{ alignItems: 'start' }}>
             <input type="checkbox" disabled={c.status !== 'new'} checked={pick.has(keyOf(c))} onChange={(e) => { const next = new Set(pick); if (e.target.checked) next.add(keyOf(c)); else next.delete(keyOf(c)); setPick(next); }} />
-            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><b>{c.name}</b> <span className="small muted">{c.kind} · {c.source}</span><br />
+            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><b>{c.name}</b> <span className="small muted">{c.kind}{c.oauth ? ' · OAuth' : ''} · {c.source}</span><br />
               <span className="small mono muted">{c.url ?? c.command}{(c.env.length || c.headers.length) ? ` · ${[...c.env, ...c.headers].join(', ')}` : ''}</span>
               {(c.status !== 'new' || c.note) && <><br /><span className="small muted">{[c.note && c.status === 'unsupported' ? '' : IMPORT_WHY[c.status], c.note].filter(Boolean).join('; ')}</span></>}
             </span>

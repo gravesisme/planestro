@@ -1,7 +1,7 @@
 import { ReleasePicker } from '../components/ReleasePicker.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { PRIORITIES, managedLimit, canPlan, findModel, modelCapabilities, connectionDropOf, decisionOf, DISCARD, planToolsMissing, mcpBudgetOf, DOLLAR_HINT, epicFlagOf, heldReasonOf, holdShapeOf, kindConversionRefusal, previewOf, loopLine, loopGreen, type Status } from '@planestro/shared/view';
+import { PRIORITIES, managedLimit, canPlan, findModel, modelCapabilities, connectionDropOf, decisionOf, DISCARD, planToolsMissing, mcpBudgetOffered, DOLLAR_HINT, epicFlagOf, heldReasonOf, holdShapeOf, kindConversionRefusal, previewOf, loopLine, loopGreen, type Status } from '@planestro/shared/view';
 import { api, type ItemView } from '../api.ts';
 import { act, useStore } from '../store.ts';
 import { reloadText, useResumeEstimate } from '../resumeCost.ts';
@@ -31,6 +31,7 @@ import { WaitShortcut, promptReleaseHold } from '../components/WaitShortcut.tsx'
 import { SectionNav } from '../components/SectionNav.tsx';
 import { EfficiencyPanel } from '../components/EfficiencyPanel.tsx';
 import { ImageZoom, ReviewGallery, isImageAttachment } from '../components/ReviewImages.tsx';
+import { EvaluatorFindings } from '../components/EvaluatorFindings.tsx';
 import { CiBreakdownDetail } from '../components/CiBreakdown.tsx';
 
 function useAutosave(id: string, section: 'Description' | 'Notes' | 'Plan', initial: string) {
@@ -115,7 +116,9 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
   // Paid MCP calls (#157): the plan's `MCP budget:` line is offered; a model whose plans are the user's needs a number to approve.
   const paid = (implementerDef?.mcp.length ?? 0) > 0;
   const [budgetText, setBudgetText] = useState<string | null>(null);
-  const budgetShown = budgetText ?? String(fm.mcp_budget ?? mcpBudgetOf(item.sections.Plan ?? '') ?? '');
+  // Offered, never set (#600): the plan's line however it is marked up, else the number the orchestrator's refused approve_plan named.
+  const budgetOffered = mcpBudgetOffered(item.sections.Plan ?? '', fm.op_data);
+  const budgetShown = budgetText ?? String(fm.mcp_budget ?? budgetOffered?.calls ?? '');
   const mcpCalls = /^\d+$/.test(budgetShown.trim()) ? Number(budgetShown.trim()) : undefined;
   const needsBudget = paid && Boolean(implementerDef?.user_approves_plans) && mcpCalls === undefined;
   const lacks = fm.status === 'PLAN_READY' && fm.kind !== 'epic' ? planToolsMissing(item.sections.Plan ?? '', implementerDef, state.config.models, Object.keys(state.local.mcp_servers ?? {})) : [];
@@ -169,6 +172,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
           {fm.kind !== 'epic' && <label>parent epic <select value={fm.parent ?? ''} onChange={(e) => field({ parent: e.target.value || null })}><option value="">none</option>{epics.map((e) => <option key={e.id} value={e.id}>{e.id} {e.frontmatter.title}</option>)}</select></label>}
           {fm.kind !== 'epic' && !d.external && <label title={orch.may_approve_plans ? `The orchestrator reviews the plan and approves it, sends it back with fixes (up to ${orch.max_plan_revisions} round${orch.max_plan_revisions === 1 ? '' : 's'}), or leaves it to you` : 'Turn on "the orchestrator may approve plans" in Settings first'}><input type="checkbox" checked={!!fm.auto_approve_plan} disabled={!orch.may_approve_plans} onChange={(e) => field({ auto_approve_plan: e.target.checked })} /> let the orchestrator approve the plan{orch.may_approve_plans ? ` (up to ${orch.max_plan_revisions} fix round${orch.max_plan_revisions === 1 ? '' : 's'}, then you)` : ' — off in Settings'}</label>}
           {!d.external && <label title="While the planner's or implementer's model is out of usage, turns run on its fallback (models: fallback in planestro.yml) instead of blocking as usage_exhausted"><input type="checkbox" checked={!!fm.allow_model_fallback} onChange={(e) => field({ allow_model_fallback: e.target.checked })} /> allow fallback model{fallbackHint(state.config, [fm.planner, fm.kind !== 'epic' ? fm.implementer : undefined])}{fm.kind === 'epic' ? ' — children created from its breakdown inherit this' : ''}</label>}
+          {fm.kind !== 'epic' && !d.external && <label title={`While this item's pull request waits for CI, a read-only session reads its diff against the item and its plan and flags what it leaves undone. Advisory: it never holds the merge. The project's setting is ${state.config.evaluator?.enabled ? 'on' : 'off'} (Settings → Orchestrator).`}>evaluator <select value={fm.evaluate === undefined ? '' : fm.evaluate ? 'on' : 'off'} onChange={(e) => field({ evaluate: e.target.value === '' ? null : e.target.value === 'on' })}><option value="">project ({state.config.evaluator?.enabled ? 'on' : 'off'})</option><option value="on">on for this item</option><option value="off">off for this item</option></select></label>}
           {d.external && <label>merge policy <select value={fm.merge_policy ?? 'watch'} onChange={(e) => field({ merge_policy: e.target.value })}><option value="watch">watch (someone else merges)</option><option value="app">app (planestro merges)</option></select></label>}
           <span className="deps">depends on
             {fm.depends_on.length === 0 && <span className="muted"> nothing</span>}
@@ -220,7 +224,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
             )}
             {item.merged_since_cut?.length ? <p className="small" role="note"><b>The base has moved</b> since this plan was made: {item.merged_since_cut.join(', ')} merged into {d.base_branch}. Approving rebases its branch onto {d.base_branch} first, so the implementer starts from there.</p> : null}
             {lacks.length > 0 && <div className="hold-warning" role="note"><b>{lacks.some((l) => l.tools.length) ? 'This plan uses tools its implementer does not have.' : 'This plan names a service its implementer does not have.'}</b>{lacks.map((l) => <p key={l.server} className="small">MCP server <b>{l.server}</b>{l.tools.length ? ` (${l.tools.join(', ')})` : ' (named in the plan)'}: {implementerDef?.label ?? fm.implementer} has no access to it.{l.tools.length ? '' : ' If the work calls it, its worker will find no such tool.'} {l.models.length ? `Switch the implementer to ${l.models.map((m) => state.config.models.find((x) => x.id === m)?.label ?? m).join(' or ')} before approving.` : 'No model in this project has it: add the server in Settings → MCP servers and tick it on a model, or ask for a plan without it.'}</p>)}</div>}
-            {paid && <label className="row small">MCP budget: <input style={{ width: 90 }} inputMode="numeric" aria-label="MCP calls this item may make" placeholder="calls" value={budgetShown} onChange={(e) => setBudgetText(e.target.value)} /> calls to {implementerDef!.mcp.join(', ')}{implementerDef!.user_approves_plans ? ' (required: each call costs money)' : ''}</label>}
+            {paid && <label className="row small">MCP budget: <input style={{ width: 90 }} inputMode="numeric" aria-label="MCP calls this item may make" placeholder="calls" value={budgetShown} onChange={(e) => setBudgetText(e.target.value)} /> calls to {implementerDef!.mcp.join(', ')}{implementerDef!.user_approves_plans ? ' (required: each call costs money)' : ''}{fm.mcp_budget === undefined && budgetText === null && budgetOffered?.from === 'orchestrator' ? <span className="muted"> Suggested by the orchestrator's review: the plan has no <code>MCP budget:</code> line.</span> : null}</label>}
             <textarea placeholder="Optional notes to pass to the implementer" value={approval} onChange={(e) => setApproval(e.target.value)} style={{ minHeight: 60 }} />
             <div className="row"><ActionGroup>{statedHold && <ActionButton className="primary" disabled={!holdText.trim() || needsBudget} working="Approving…" onAct={() => act(() => api.approvePlan(item.id, approval || undefined, false, holdText, paid ? mcpCalls : undefined))}>Approve and hold the PR</ActionButton>}{!epicShaped && <ActionButton className={statedHold ? '' : 'primary'} disabled={needsBudget} title={needsBudget ? 'Set its MCP budget first' : statedHold ? 'Without the hold: its pull request merges as soon as CI is green' : undefined} working="Approving…" onAct={() => act(() => api.approvePlan(item.id, approval || undefined, false, undefined, paid ? mcpCalls : undefined))}>Approve &amp; implement</ActionButton>}{canClose && <ActionButton title={CLOSE_HINT} working="Closing…" onAct={closeAsDone}>Already done — close…</ActionButton>}{fm.awaiting === 'plan_approval' && state.config.orchestrator.may_approve_plans && !implementerDef?.user_approves_plans && <ActionButton title="Hand it to the orchestrator to review and approve, as a delegated plan: for one that came back to you without a decision" working="Handing over…" onAct={() => act(() => api.reviewPlanAgain(item.id))}>Ask the orchestrator to review</ActionButton>}<span className="grow" /><input className="grow" placeholder="What should change?" value={reject} onChange={(e) => setReject(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && reject.trim()) { e.preventDefault(); (e.currentTarget.nextElementSibling as HTMLButtonElement | null)?.click(); } }} /* Enter presses the button beside it, through its guard */ /><ActionButton className="danger" disabled={!reject.trim()} working="Sending…" onAct={() => act(() => api.rejectPlan(item.id, reject))}>Request changes</ActionButton></ActionGroup></div>
           </div>
@@ -228,6 +232,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
         {fm.parts?.length ? <div id="parts" data-nav="Parts"><PartsStrip parts={fm.parts} /></div> : null}
         {fm.loop && <div className="section" id="loop" data-nav="Loop"><h2>Loop · {fm.loop_state ? `${fm.loop_state.passing}/${fm.loop_state.total} passing` : 'not started'}</h2><div className="small">{fm.loop_state ? loopLine(fm.loop_state, fm.loop.max_iterations) : `no iteration reported yet; ${fm.loop.max_iterations} allowed`}{loopGreen(fm.loop_state) && <> · <b>green</b></>}</div>{fm.loop.goal && <div className="muted small">goal: {fm.loop.goal}</div>}</div>}
         <AwaitingPanels item={item} />
+        <EvaluatorFindings item={item} />
         <ReviewGallery item={item} />
         <ReviewPanel item={item} />
         {drop && (

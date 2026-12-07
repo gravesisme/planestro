@@ -6,6 +6,7 @@ import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import { DRY_RUN_SESSION_PREFIX } from './ports.ts';
 import type { Ports, TurnPhase, TurnResult, TurnTools, McpServerSpec, ResumeQuote, UndeliveredReport, ConnectionDrop, AccountCredentials } from './ports.ts';
 import { operatorMcpUrl } from '../routes/mcp.ts';
+import { isOAuth, loginEnded, mcpLogin, mcpTurnAuth, oauthSecrets, signInNeeded, type McpLogin } from '../mcpOAuth.ts';
 import { listInstances } from '../instances.ts';
 import { makePolicy, allowedByRules, sdkRules, BASE_ALLOWED } from './policy.ts';
 import { permissionGrantRefusal } from './parks.ts';
@@ -14,6 +15,7 @@ import { commandGrant, commandForms, matchesCommandGrant, type CommandGrant } fr
 import { hostNote, keptPathsNote, cwdNote } from './hostNote.ts';
 import { quietTransientFailure, patchRejected, PATCH_REJECTED_RETRY } from './transient.ts';
 import { heavyRedirects } from './heavyRuns.ts';
+import { admitMcpCall, settleMcpCall, mcpCountOf, mcpServerOf } from './mcpBudget.ts';
 import { resolveSecretEnv, redactSecretEnv } from './secretEnv.ts';
 import { MAX_ORCHESTRATOR_DENIALS } from './orchestratorDenials.ts';
 import type { Guards } from './guards.ts';
@@ -72,6 +74,8 @@ export interface TurnRunnerContext {
   /** The account a turn runs on (#242), whether its usage guard is up, and what the runner is given for it. */
   accountFor(fm: { account?: string }, def: ModelDef): { account: Account } | { missing: string; why: string };
   guarded(runner: string, account?: string): boolean;
+  /** That guard, in words, with when it is due to lift: what a turn held by it is said to wait for (#580). */
+  guardWait(runner: string, account?: string): string;
   accountTurnOptions(account: Account): { account?: AccountCredentials; secretDirs?: string[] };
   /** The item's caps, and what resuming its conversation costs now (#64). */
   budgetOf(fm: { budget_usd?: number; budget_turns?: number; budget_tokens?: number }): { usd: number; usdKey: string; turns: number; turnsKey: string; tokens: number; tokensKey: string };
@@ -111,7 +115,8 @@ const BUDGET_WARN_AT = 0.8;
  * `syncFirst`: the branch is synced with its base before the turn starts (#217), and the turn told how.
  */
 export interface TurnOpts { /** A plan's revision turn: it answers whatever stop the plan's last turn left (#359). */ clearsStop?: true; opener?: boolean; fresh?: true | 'auto'; note?: string; carryOn?: boolean; final?: boolean; estimate?: ResumeEstimate; commandGrant?: CommandGrant; syncFirst?: boolean; ruling?: true }
-export interface PendingTurn { key: string; phase: TurnPhase; prompt: string; extraAllowed: string[]; oneShotCommands: string[]; opts: TurnOpts }
+/** `waits`: what a deferred turn was last said, in Activity, to be waiting for (#580): said once per reason. */
+export interface PendingTurn { key: string; phase: TurnPhase; prompt: string; extraAllowed: string[]; oneShotCommands: string[]; opts: TurnOpts; waits?: string }
 
 /** The CLI's quote as the engine's estimate: the write when the cache has expired, a read of the same window when it has not. */
 function quoteEstimate(q: ResumeQuote): ResumeEstimate {
@@ -232,11 +237,23 @@ export class TurnRunner {
   async runTurnFor(id: string, phase: TurnPhase, prompt: string, extraAllowed: string[] = [], oneShotCommands: string[] = [], opts: TurnOpts = {}, queued?: PendingTurn): Promise<TurnResult | undefined> {
     const oneShot = new Set(oneShotCommands.map((c) => c.trim()));
     const intent: PendingTurn = queued ?? { key: randomUUID(), phase, prompt, extraAllowed, oneShotCommands, opts };
-    const defer = () => {
+    const defer = (why?: string) => {
       const pending = this.ctx.store.requireItem(id).file.frontmatter.op_data?.pending_turn as PendingTurn | undefined;
       // A slot wait can finish after a newer instruction has been queued for this item.
-      if (!pending || pending.key === intent.key) this.ctx.savePendingTurn(id, intent);
+      if (pending && pending.key !== intent.key) return undefined;
+      // Said once per reason (#580): HH-835's conflict and HH-844's red run were "handed to the session" under a usage pause,
+      // and for an hour their logs said nothing of the turn that was saved, so the stall watchdog and the orchestrator read a stall.
+      const said = pending?.waits ?? intent.waits;
+      if (!why || said === why) { this.ctx.savePendingTurn(id, said ? { ...intent, waits: said } : intent); return undefined; }
+      this.ctx.savePendingTurn(id, { ...intent, waits: why });
+      this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `its ${phase} turn is saved and waits: ${why}; it starts by itself then, with nothing to unblock` } }], 'engine');
       return undefined;
+    };
+    /** What holds a turn back that is no fault of the item's, in words; nothing is said while the engine stops or restarts. */
+    const heldBy = (runner?: string, account?: string): string | undefined => {
+      if (this.ctx.stopping || this.ctx.guards.draining) return undefined;
+      if (this.ctx.guards.paused) return 'automation is paused';
+      return runner && this.ctx.guarded(runner, account) ? this.ctx.guardWait(runner, account) : undefined;
     };
     const item = this.ctx.store.requireItem(id);
     const fm = item.file.frontmatter;
@@ -247,7 +264,7 @@ export class TurnRunner {
       this.ctx.store.mutateItem(id, [{ set: { op_data: data } }, { activity: { actor: 'app', text: `not starting its ${phase} turn: you have this item (taken over)` } }], 'engine');
       return undefined;
     }
-    if (this.ctx.stopping || this.ctx.guards.paused || this.ctx.guards.draining) return defer();
+    if (this.ctx.stopping || this.ctx.guards.paused || this.ctx.guards.draining) return defer(heldBy());
     const d = this.ctx.store.derived(item);
     // No worktree, no turn (#439): an epic past planning, or an item whose worktree cleanup removed (HH-357), has no session
     // to run in. Its saved instruction is dropped and said; an active worker item stops as worktree_missing, never engine_error.
@@ -283,7 +300,7 @@ export class TurnRunner {
     if (runner === 'claude' && !model) throw new Error(`model ${def.id} has no claude_model`);
     // Runners that report tokens instead of dollars are budgeted in worker turns.
     const metered = modelCapabilities(def).accounting === 'dollars';
-    if (this.ctx.guarded(runner, account.name)) return defer();
+    if (this.ctx.guarded(runner, account.name)) return defer(heldBy(runner, account.name));
     const budget = this.ctx.budgetOf(fm);
     // A turn that only carries a permission ruling continues the turn that parked, which was charged (#295, HH-439).
     if (!metered && !opts.ruling && (fm.agent_turns ?? 0) >= budget.turns) { this.ctx.block(id, 'turn_budget', `${def.label} has used ${fm.agent_turns} of ${budget.turns} turns on this item (${budget.turnsKey}); raise it on the item and unblock, or take the item over by hand`); return undefined; }
@@ -350,14 +367,40 @@ export class TurnRunner {
     // Tools from outside (f5): the model row names MCP servers, the machine-local file holds them with
     // their keys. A name with no server on this machine is a stop, not a session without its tools.
     const mcpServers: Record<string, McpServerSpec> = {};
+    const mcpLogins: Record<string, McpLogin> = {};
     for (const name of offeredMcp) {
       const spec = this.ctx.store.local.mcp_servers[name];
       if (!spec || (!spec.command && !spec.url)) { this.ctx.block(id, 'mcp_missing', `${def.label} names the MCP server "${name}", which planestro.local.yml on this machine does not define (mcp_servers.${name} needs a command or a url)`); return undefined; }
       if (spec.enabled === false) { this.ctx.block(id, 'mcp_missing', `${def.label} names the MCP server "${name}", which is turned off on this machine: turn it on in Settings → MCP servers, or take it off the model's mcp list`); return undefined; }
       // Workers never touch planning state (invariant 1): a planestro server's operator endpoint is not a worker's tool (#175).
       if (spec.url && operatorMcpUrl(spec.url, listInstances({ prune: false }).live, this.ctx.store.local.allowed_hosts)) { this.ctx.block(id, 'mcp_missing', `${def.label} names the MCP server "${name}", whose url (${spec.url}) is a planestro server's operator endpoint; workers never get that one: remove it from the model's mcp list`); return undefined; }
+      // A server that signs in (#526): its login is renewed in code now, and one that is gone stops the item here, with
+      // nothing started. No turn waits for a sign-in (invariant 2), and none runs without a server its model names.
+      if (isOAuth(spec)) {
+        const auth = await mcpTurnAuth(this.ctx.store, name, { network: this.ctx.ports.mode === 'live' });
+        // The turn is kept (`pending_turn`): signing in clears the stop and it starts by itself, with what it was to do.
+        if ('needs' in auth) { this.ctx.savePendingTurn(id, intent); this.ctx.block(id, 'mcp_auth', `${name} needs signing in${spec.oauth.tokens || spec.oauth.lapsed ? ' again' : ''}: Settings → MCP servers (${auth.needs}). ${def.label} names it, so no session was started without it.`); return undefined; }
+        mcpServers[name] = { type: 'http', url: spec.url, headers: { ...spec.headers, Authorization: auth.authorization } };
+        mcpLogins[name] = mcpLogin(this.ctx.store, name);
+        continue;
+      }
       mcpServers[name] = spec.url ? { type: 'http', url: spec.url, headers: spec.headers } : { command: spec.command!, args: spec.args, env: spec.env };
     }
+    // A server's login is a key (#526): what a server says back is cut of it before it reaches Activity or the count.
+    const loginSecrets = () => Object.keys(mcpLogins).flatMap((n) => oauthSecrets(this.ctx.store.local.mcp_servers[n]));
+    const noLogin = (text: string) => loginSecrets().reduce((t, v) => t.split(v).join('[login]'), text);
+    // A login that ended under the turn (#526): signed out, refused at renewal, or its server edited. The call is refused
+    // here, before it is made or counted, and said once per server in Activity; the rest of the turn's work stands, and the
+    // next turn stops as mcp_auth up front.
+    const saidEnded = new Set<string>();
+    const mcpRefusal = (tool: string): string | undefined => {
+      const server = mcpServerOf(tool);
+      if (!server || !mcpLogins[server] || mcpLogins[server].authorization()) return undefined;
+      const spec = this.ctx.store.local.mcp_servers[server];
+      const why = !spec ? 'the server was removed' : !isOAuth(spec) ? 'it no longer signs in with OAuth' : signInNeeded(spec) ?? 'it is not signed in';
+      if (!saidEnded.has(server)) { saidEnded.add(server); this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `${server}: its login ended while this turn ran (${why}); its calls are refused and not counted, the turn goes on without it, and the next one stops as mcp_auth until ${server} is signed in` } }], 'engine'); }
+      return loginEnded(server, why);
+    };
     // A person's budget for this item first (#157); a model whose plans are theirs to approve makes no paid call without one.
     const mcpCap = fm.mcp_budget ?? (def.user_approves_plans ? 0 : def.mcp_calls_per_item);
     const capWhat = fm.mcp_budget !== undefined ? 'the budget approved for this item (mcp_budget)' : def.user_approves_plans ? 'no budget approved for this item yet (mcp_budget)' : `mcp_calls_per_item on ${def.label}`;
@@ -449,6 +492,7 @@ export class TurnRunner {
         systemAppend: `${this.ctx.store.renderPrompt(modelCapabilities(def).workerPrompt, item)}\n\n${this.hostNote}${metered ? cwdNote(cwd) : ''}${keptPathsNote(this.ctx.store.config.worktrees.copy_to_checkout, this.ctx.repo)}`,
         ...(pick.sdkFallback ? { fallbackModel: pick.sdkFallback } : {}),
         ...(Object.keys(mcpServers).length ? { mcpServers, operatorHosts: this.ctx.store.local.allowed_hosts } : {}),
+        ...(Object.keys(mcpLogins).length ? { mcpLogins, mcpRefusal } : {}),
         // Scoped rules (…@worktree) are planestro's to judge in onPermission; the SDK's allow-list never sees them.
         allowedTools: sdkRules([...BASE_ALLOWED[phase], ...rules.allow, ...extraAllowed], rules),
         extraDirs: [this.ctx.store.dataDir], maxBudgetUsd: turnCap,
@@ -456,21 +500,28 @@ export class TurnRunner {
         onUndelivered: (r) => this.recordOutbox(id, r),
         onConnectionDrop: (d) => this.recordDrop(id, d),
         onCommandRan: (r) => this.ctx.recordTestRun(id, cwd, r, 'bash'),
+        // How a call to one of those servers ended (#598): one the server answered with an error is handed back to the cap,
+        // within bounds, and what comes back is said to the worker beside the error so it does not send a batch into it.
+        onMcpResult: (r) => {
+          const server = mcpServerOf(r.tool);
+          if (!server || !mcpServers[server]) return undefined;
+          const cur = this.ctx.store.requireItem(id).file.frontmatter;
+          const settled = settleMcpCall(mcpCountOf(cur.op_data), server, { ...r, ...(r.error !== undefined ? { error: noLogin(redactSecretEnv(r.error, secretEnv)) } : {}) }, mcpCap);
+          if (settled.changed) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: settled.state.calls, mcp_failed: settled.state.failed } } }, ...(settled.activity ? [{ activity: { actor: 'app' as const, text: settled.activity } }] : [])], 'engine');
+          return settled.note;
+        },
         onPermission: async (req) => {
           // The turn is being stopped under a person who took the item over: nothing may park on them or wake anyone.
           if (this.ctx.store.requireItem(id).file.frontmatter.taken_over) return { action: 'deny', message: 'Not allowed: the user has taken this item over and is finishing it by hand. Stop now and end your turn.' };
-          // A call to one of the model's own servers: allowed while the item's call cap holds, counted on the item.
-          const server = /^mcp__([^_]+(?:_[^_]+)*?)__/.exec(req.tool)?.[1];
+          // A call to one of the model's own servers: allowed while the item's call cap holds, counted on the item (a failed one is handed back below, #598).
+          const server = mcpServerOf(req.tool);
           if (server && mcpServers[server]) {
+            const ended = mcpRefusal(req.tool);
+            if (ended) return { action: 'deny', message: ended };
             const cur = this.ctx.store.requireItem(id).file.frontmatter;
-            const calls = { ...((cur.op_data?.mcp_calls as Record<string, number> | undefined) ?? {}) };
-            calls[server] = (calls[server] ?? 0) + 1;
-            if (mcpCap !== undefined && calls[server] > mcpCap) {
-              if (calls[server] === mcpCap + 1) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: calls } } }, { activity: { actor: 'app', text: `${server}: the item's ${mcpCap} calls (${capWhat}) are spent; further calls are refused` } }], 'engine');
-              return { action: 'deny', message: mcpCap === 0 ? `Not allowed: no ${server} budget has been approved for this item. Stop and report_blocked saying how many ${server} calls the work needs; the user sets the budget.` : `Not allowed: this item has used its ${mcpCap} ${server} calls (${capWhat}). Finish with what you have, or report_blocked saying how many more you need.` };
-            }
-            this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: calls } } }], 'engine');
-            return { action: 'allow' };
+            const admit = admitMcpCall(mcpCountOf(cur.op_data), server, mcpCap, capWhat);
+            if (admit.changed) this.ctx.store.mutateItem(id, [{ set: { op_data: { ...(cur.op_data ?? {}), mcp_calls: admit.state.calls, ...(Object.keys(admit.state.failed).length ? { mcp_failed: admit.state.failed } : {}) } } }, ...(admit.activity ? [{ activity: { actor: 'app' as const, text: admit.activity } }] : [])], 'engine');
+            return admit.deny ? { action: 'deny', message: admit.deny } : { action: 'allow' };
           }
           const why = policy.deny(req);
           if (why) { this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `denied ${req.tool}: ${why}` } }], 'engine'); return { action: 'deny', message: `Not allowed: ${why}` }; }
@@ -507,7 +558,7 @@ export class TurnRunner {
     // A worker turn once the PR is open is a fix (CI or review) for the efficiency report (#346).
     this.recordUsage(id, def, model ?? def.label, phase === 'plan' ? 'planner' : 'worker', op, result, { stage: phase === 'plan' ? 'planning' : fm.status === 'IN_REVIEW' ? 'fix' : 'implementation', resumed: Boolean(resumeId) });
     if (result.subtype === 'deferred') {
-      defer();
+      defer(heldBy(runner, account.name));
       const { active_turn: _active, ...data } = this.ctx.store.requireItem(id).file.frontmatter.op_data ?? {};
       this.ctx.store.mutateItem(id, [{ unset: ['op', 'op_started_at'] }, { set: { op_data: data } }], 'engine');
       this.ctx.store.journal.end(opId, id, 'ok', { subtype: 'deferred', reason: 'admission paused; instruction saved' });
@@ -940,18 +991,20 @@ export class TurnRunner {
    * itself, and proposed drawing them procedurally (HH-114).
    */
   withImplementer(id: string, rendered: string): string {
+    const BUDGET_LINE = 'the number on that line; not a heading, not bold, no list marker: planestro reads it into the approval form';
     const fm = this.ctx.store.requireItem(id).file.frontmatter;
     const impl = this.ctx.store.config.models.find((m) => m.id === fm.implementer);
     if (!impl || fm.kind === 'epic') return rendered;
     const runner = impl.runner ?? 'claude';
     const lines = [`## Who implements this plan`, '', `${impl.label} (\`${impl.id}\`, ${runner} runner) carries out the approved plan, not you.${impl.description ? ` ${impl.description}` : ''}`];
-    // Paid tools (#157): the plan states what they will cost in calls, and a person approves that number.
-    if (impl.mcp.length) lines.push('', `It has ${impl.mcp.join(', ')} (MCP), and each call there costs money. State in the plan, under a line that starts \`MCP budget:\`, how many ${impl.mcp.join(' / ')} calls the work needs in all, generations and retries included, with a sentence of why. ${impl.user_approves_plans ? 'The user approves that number with the plan; past it the calls are refused.' : 'Past it the calls are refused.'}`);
+    // Paid tools (#157): the plan states what they will cost in calls, and a person approves that number. The exact line is
+    // given (#600, HH-985): a budget written as a heading reached the approval form as an empty field.
+    if (impl.mcp.length) lines.push('', `It has ${impl.mcp.join(', ')} (MCP), and each call there costs money. State in the plan how many ${impl.mcp.join(' / ')} calls the work needs in all, generations and retries included, on a line of its own that reads exactly \`MCP budget: <n>\` (${BUDGET_LINE}), with a sentence of why on the line under it. ${impl.user_approves_plans ? 'The user approves that number with the plan; past it the calls are refused.' : 'Past it the calls are refused.'}`);
     // A request that names a server its implementer lacks (#366, HH-538: "generate the takes with ElevenLabs" planned for a
     // worker with no ElevenLabs): the planner says which tools it calls, so approval can see the implementer cannot.
     const known = [...new Set([...Object.keys(this.ctx.store.local.mcp_servers ?? {}), ...this.ctx.store.config.models.flatMap((m) => m.mcp)])];
     const lacking = mcpServersNamed(`${getSection(this.ctx.store.requireItem(id).file, 'Description')}\n${getSection(this.ctx.store.requireItem(id).file, 'Notes')}`, known).filter((s) => !impl.mcp.some((x) => x.toLowerCase() === s.toLowerCase()));
-    if (lacking.length) lines.push('', `The request names ${lacking.join(', ')} (MCP), which ${impl.label} does not have. If the work calls ${lacking.length > 1 ? 'them' : 'it'}, name each tool it calls in the plan as \`mcp__<server>__<tool>\` and state, under a line that starts \`MCP budget:\`, how many calls the work needs in all: approval then shows that the implementer must change to a model that has ${lacking.length > 1 ? 'them' : 'it'}. Do not plan around ${lacking.length > 1 ? 'them' : 'it'} (no placeholder assets, no other route to the service).`);
+    if (lacking.length) lines.push('', `The request names ${lacking.join(', ')} (MCP), which ${impl.label} does not have. If the work calls ${lacking.length > 1 ? 'them' : 'it'}, name each tool it calls in the plan as \`mcp__<server>__<tool>\` and state how many calls the work needs in all on a line of its own that reads exactly \`MCP budget: <n>\` (${BUDGET_LINE}): approval then shows that the implementer must change to a model that has ${lacking.length > 1 ? 'them' : 'it'}. Do not plan around ${lacking.length > 1 ? 'them' : 'it'} (no placeholder assets, no other route to the service).`);
     if (fm.planner !== fm.implementer) lines.push('', `You are writing the brief it follows. Plan for what ${impl.label} can do${runner === 'claude' ? '' : ', and do not plan to do its work yourself (for example drawing images in code because you cannot generate them)'}: name the files it must produce, the checks that prove them, and anything it must not touch.`);
     return `${rendered}\n\n${lines.join('\n')}`;
   }

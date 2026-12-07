@@ -1,8 +1,9 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { operatorMcpUrl } from '../../routes/mcp.ts';
 import { listInstances } from '../../instances.ts';
+import { loginEnded } from '../../mcpOAuth.ts';
 import type { TurnOptions, CustomToolDef } from '../ports.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -60,8 +61,11 @@ export async function externalTools(o: TurnOptions, onPark: () => void = () => {
       if (spec.type === 'http' && operatorMcpUrl(spec.url, listInstances({ prune: false }).live, o.operatorHosts)) throw new Error('The operator MCP endpoint is never a worker tool');
       const client = new Client({ name: 'planestro-worker-bridge', version: '1' });
       clients.push(client);
+      const login = spec.type === 'http' ? o.mcpLogins?.[name] : undefined;
       await client.connect(spec.type === 'http'
-        ? new StreamableHTTPClientTransport(new URL(spec.url), { requestInit: { headers: spec.headers } })
+        // A server that signs in (#526) is reached through its login's fetch: the token is the store's current one on every
+        // request, renewed in code when it is about to end or the server answers 401. The Codex process never holds it.
+        ? new StreamableHTTPClientTransport(new URL(spec.url), { requestInit: { headers: spec.headers }, ...(login ? { fetch: login.fetch } : {}) })
         : new StdioClientTransport({ command: spec.command, args: spec.args, env: spec.env }));
       let cursor: string | undefined;
       do {
@@ -77,10 +81,20 @@ export async function externalTools(o: TurnOptions, onPark: () => void = () => {
               const decision = await o.onPermission({ tool: fullName, input: args });
               if (decision.action === 'park') onPark();
               if (decision.action !== 'allow') return decision.action === 'deny' ? decision.message : 'Recorded by planestro — end this turn';
-              const result = await client.callTool({ name: tool.name, arguments: args });
+              // How the call ended goes back to the engine's count (#598): an error the server answered with is handed back to
+              // the cap; a call that threw got no answer (a timeout, a dead connection), so it may have been charged and counts.
+              const settle = (r: { ok: boolean; error?: string; lost?: boolean }) => { try { return o.onMcpResult?.({ tool: fullName, ...r }); } catch { return undefined; } };
+              let result: Awaited<ReturnType<typeof client.callTool>>;
+              try { result = await client.callTool({ name: tool.name, arguments: args }); }
+              catch (e) {
+                // A 401 that stood after the renewal (#526): the server refused the call, so nothing was charged, and the worker is told what it is in words.
+                if (login && e instanceof StreamableHTTPError && e.code === 401) { const gone = loginEnded(name, 'the server refused it (401)'); const said = settle({ ok: false, error: gone }); throw new Error(said ? `${gone}\n\n${said}` : gone, { cause: e }); }
+                const said = settle({ ok: false, lost: true, error: (e as Error).message }); throw said ? new Error(`${(e as Error).message}\n\n${said}`, { cause: e }) : e;
+              }
               const text = await toolText(result, name);
               // A failed call is the tool's failure, not a success carrying an error message (#366).
-              if (result.isError) throw new Error(`${name} reported an error: ${text}`);
+              if (result.isError) { const said = settle({ ok: false, error: text }); throw new Error(`${name} reported an error: ${text}${said ? `\n\n${said}` : ''}`); }
+              settle({ ok: true });
               return text;
             } });
         }

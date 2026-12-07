@@ -125,7 +125,7 @@ export class Triage {
 
   /** The ops that put a stop into triage, or none (with a note why) when it goes straight to the user. */
   triageOps(fm: { status: Status; op_data?: Record<string, unknown> }, reason: string): { on: boolean; ops: ItemOp[] } {
-    if (!this.triageAvailable() || reason === 'disk_full') return { on: false, ops: [] };   // a full disk is not the orchestrator's to judge (#161)
+    if (!this.triageAvailable() || reason === 'disk_full' || reason === 'mcp_auth') return { on: false, ops: [] };   // a full disk is not the orchestrator's to judge (#161), and no tool of its signs an MCP server in (#526)
     const rounds = fm.op_data?.triage_status === fm.status ? Number(fm.op_data?.triage_rounds ?? 0) : 0;
     if (rounds >= MAX_TRIAGE_ROUNDS) return { on: false, ops: [{ activity: { actor: 'app', text: `not triaged: the orchestrator has already looked at ${rounds} stops of this item in ${fm.status}; it needs you` } }] };
     return { on: true, ops: [

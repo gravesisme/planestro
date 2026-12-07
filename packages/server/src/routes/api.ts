@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { managedAttachmentPath } from '../store/managedAttachments.ts';
 import { readFileSync } from 'node:fs';
 import YAML from 'yaml';
-import { allowedTransitions, parsePromptFile, RenderError, STATUSES, PRIORITIES, type Priority, PROMPT_KINDS, RELEASE_STATUSES, KINDS, markUnavailable, CHAT_ATTACHMENTS_DIR, CHAT_MAX_FILES, type Status, type Actor, usageReport, dayBefore, USAGE_REPORT_TYPES, itemEfficiency, efficiencyRanking, EFFICIENCY_TYPES, ciAggregates, CI_INSIGHT_TYPES, isoLocal, HEX_COLOR, suggestCategoryColor, PLANESTRO_REPO } from '@planestro/shared';
+import { allowedTransitions, STARTED_NO_PR, parsePromptFile, RenderError, STATUSES, PRIORITIES, type Priority, PROMPT_KINDS, RELEASE_STATUSES, KINDS, markUnavailable, CHAT_ATTACHMENTS_DIR, CHAT_MAX_FILES, type Status, type Actor, usageReport, dayBefore, USAGE_REPORT_TYPES, itemEfficiency, efficiencyRanking, EFFICIENCY_TYPES, ciAggregates, CI_INSIGHT_TYPES, isoLocal, HEX_COLOR, suggestCategoryColor, PLANESTRO_REPO } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { Engine } from '../engine/Engine.ts';
 import type { ConsoleBuffer } from '../store/ConsoleBuffer.ts';
@@ -30,7 +30,7 @@ const EDITABLE_FIELDS = z.object({
   auto_approve_plan: z.boolean().optional(), allow_model_fallback: z.boolean().nullable().optional(), depends_on: z.array(z.string()).optional(), parent: z.string().nullable().optional(),
   merge_policy: z.enum(['app', 'watch']).nullable().optional(), base_branch_override: z.string().nullable().optional(),
   branch: z.string().nullable().optional(), pr: z.number().int().positive().nullable().optional(),
-  skip_merge: z.boolean().nullable().optional(),
+  skip_merge: z.boolean().nullable().optional(), evaluate: z.boolean().nullable().optional(),
   budget_usd: z.number().positive().nullable().optional(), budget_turns: z.number().int().positive().nullable().optional(), budget_tokens: z.number().int().positive().nullable().optional(), mcp_budget: z.number().int().nonnegative().nullable().optional(),
   loop: z.object({ max_iterations: z.number().int().positive(), goal: z.string().optional() }).nullable().optional(),
   source: z.object({ github_issue: z.number().int().positive(), closes: z.boolean().optional() }).nullable().optional(),
@@ -83,7 +83,7 @@ export function journalLimit(raw: string | undefined): number {
 
 class TooManyFiles extends Error {}
 
-export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBuffer, opts: { projects?: OverviewDeps; hostLoad?: () => HostLoad | undefined } = {}): Hono {
+export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBuffer, opts: { projects?: OverviewDeps; hostLoad?: () => HostLoad | undefined; /** What Test and Import reach MCP servers with (#526); a test's fake. */ mcpFetch?: (url: string | URL, init?: RequestInit) => Promise<Response> } = {}): Hono {
   const api = new Hono();
   /** A change to what runs on this machine, asked from another one: refused before anything is written. */
   const remoteRunRefusal = (c: Context, what: string) => fromThisMachine(c) ? undefined
@@ -94,7 +94,7 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
 
   api.post('/providers/preview', async (c) => { try { return c.json(previewSwitch(store, engine, await c.req.json())); } catch (e) { return fail(c, e); } });
   api.post('/providers/apply', async (c) => { try { return c.json(applySwitch(store, engine, await c.req.json())); } catch (e) { return fail(c, e); } });
-  api.post('/providers/:runner/retry', (c) => { try { const runner = z.enum(['claude', 'codex']).parse(c.req.param('runner')); engine.retryProvider?.(runner); return c.json({ ok: true }); } catch (e) { return fail(c, e); } });
+  api.post('/providers/:runner/retry', (c) => { try { const runner = z.string().regex(/^(claude|codex)(:[^/\s]+)?$/).parse(c.req.param('runner')); engine.retryProvider?.(runner); return c.json({ ok: true }); } catch (e) { return fail(c, e); } });
   api.get('/orchestrator/selection', (c) => c.json((engine as any).orchestrator?.selection ?? { restart_required: false }));
   api.get('/state', async (c) => c.json(stateView(store, engine, await store.git.status({ maxAgeMs: 2000 }))));
   // Every project on this machine (#235), read-only: the others are asked server-side, so the page makes no cross-origin read.
@@ -158,6 +158,8 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
   api.post('/items/:id/move', async (c) => {
     try {
       const { op, ref } = z.object({ op: z.enum(['top', 'bottom', 'before', 'after', 'icebox', 'backlog']), ref: z.string().optional() }).parse(await c.req.json());
+      // Started work goes back through the engine (#584): it stops the turn first and says what it kept.
+      if (op === 'backlog' && STARTED_NO_PR.includes(store.requireItem(c.req.param('id')).file.frontmatter.status)) { await engine.returnToBacklog(c.req.param('id')); return c.json(itemView(store, store.requireItem(c.req.param('id')))); }
       return c.json(itemView(store, store.move(c.req.param('id'), op, ref)));
     } catch (e) { return fail(c, e); }
   });
@@ -172,7 +174,9 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
     const it = store.requireItem(c.req.param('id'));
     // A childless epic is not offered "start": nothing would ever drive it; "plan the breakdown" is (dogfood p56, LM-2).
     const bare = it.file.frontmatter.kind === 'epic' && it.file.frontmatter.status === 'NOT_YET_SUBMITTED' && !store.derived(it).children.length;   // approving a breakdown is also → IN_PROGRESS, with no children yet
-    return c.json(allowedTransitions(it.file.frontmatter.status, 'user', store.flavorOf(it.file.frontmatter)).filter((t) => !(bare && t.to === 'IN_PROGRESS')).map((t) => ({ to: t.to, label: t.label })));
+    // Back to the backlog is offered only where the engine would do it (#584): not past a pull request.
+    const stays = STARTED_NO_PR.includes(it.file.frontmatter.status) && Boolean(it.file.frontmatter.pr || engine.returnToBacklogRefusal?.(it.id));
+    return c.json(allowedTransitions(it.file.frontmatter.status, 'user', store.flavorOf(it.file.frontmatter)).filter((t) => !(bare && t.to === 'IN_PROGRESS') && !(stays && t.to === 'NOT_YET_SUBMITTED')).map((t) => ({ to: t.to, label: t.label })));
   });
   api.post('/items/:id/reopen-pr', async (c) => { try { const said = await engine.reopenPr(c.req.param('id')); if (/^not (possible|now)/.test(said)) throw new Error(said); return c.json({ said, item: itemView(store, store.requireItem(c.req.param('id'))) }); } catch (e) { return fail(c, e); } });
   api.post('/items/:id/rerun-ci', async (c) => { try { const said = await engine.rerunCi(c.req.param('id'), 'user'); if (/^not (possible|now)/.test(said)) throw new Error(said); return c.json({ said, item: itemView(store, store.requireItem(c.req.param('id'))) }); } catch (e) { return fail(c, e); } });
@@ -201,6 +205,8 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
       // Closing without a PR goes through the engine: it decides what happens to the worktree and branch.
       if (to === 'PLAN_IN_PROGRESS' && it.file.frontmatter.kind === 'epic') { await engine.planEpic(id); return c.json(itemView(store, store.requireItem(id))); }
       if (to === 'FINISHED') { await engine.closeAsDone(id, reason); return c.json(itemView(store, store.requireItem(id))); }
+      // Back to the backlog from started work stops its turn first (#584): the engine's, never the bare transition.
+      if (to === 'NOT_YET_SUBMITTED' && STARTED_NO_PR.includes(it.file.frontmatter.status)) { await engine.returnToBacklog(id, { why: reason }); return c.json(itemView(store, store.requireItem(id))); }
       // Out of review only by Discard (#135): it closes the pull request and says what became of the branch.
       if (to === 'ICEBOX' && it.file.frontmatter.status === 'IN_REVIEW') throw new Error('use Discard: it closes the pull request and says what becomes of the branch');
       const d = store.derived(it);
@@ -495,14 +501,14 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
   });
   // Settings → MCP servers (#237): machine-local, keys write-only (mcpServers.ts).
   api.get('/config/mcp-servers/import', (c) => { try { return c.json({ candidates: importCandidates(store) }); } catch (e) { return fail(c, e); } });
-  api.post('/config/mcp-servers/import', async (c) => { const refused = remoteRunRefusal(c, 'MCP servers'); if (refused) return refused; try { const { local, added } = importMcpServers(store, await c.req.json().catch(() => ({}))); return c.json({ local: publicLocal(local), added }); } catch (e) { return fail(c, e); } });
+  api.post('/config/mcp-servers/import', async (c) => { const refused = remoteRunRefusal(c, 'MCP servers'); if (refused) return refused; try { const { local, added, needs_sign_in } = await importMcpServers(store, await c.req.json().catch(() => ({})), undefined, opts.mcpFetch); return c.json({ local: publicLocal(local), added, needs_sign_in }); } catch (e) { return fail(c, e); } });
   api.put('/config/mcp-servers/:name', async (c) => { const refused = remoteRunRefusal(c, 'MCP servers'); if (refused) return refused; try { return c.json({ local: publicLocal(putMcpServer(store, c.req.param('name'), await c.req.json())) }); } catch (e) { return fail(c, e); } });
   api.delete('/config/mcp-servers/:name', (c) => { try { return c.json({ local: publicLocal(removeMcpServer(store, c.req.param('name'))) }); } catch (e) { return fail(c, e); } });
   api.post('/config/mcp-servers/:name/test', async (c) => {
     const refused = remoteRunRefusal(c, 'testing an MCP server'); if (refused) return refused;
     const spec = store.local.mcp_servers[c.req.param('name')];
     if (!spec) return fail(c, new Error(`no MCP server ${c.req.param('name')} on this machine`));
-    return c.json(await testMcpServer(spec));
+    return c.json(await testMcpServer(spec, undefined, { store, name: c.req.param('name'), fetch: opts.mcpFetch }));
   });
   api.post('/config/categories', async (c) => {
     try {

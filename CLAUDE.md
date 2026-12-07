@@ -54,7 +54,9 @@ Evaluate every change against these; they are the architecture.
    A sync git refuses over local changes is not a conflict: untracked files it
    names are set aside and it runs once more, else `dirty_tree`. An epic's own
    `merge-<id>` worktree is cleared before merging: tips logged, its changes
-   moved or copied to `.displaced/`, then reset to its own HEAD.)
+   moved or copied to `.displaced/`, then reset to its own HEAD. A symbolic link is copied or set
+   aside as the link it is, never followed or written through; `worktrees.copy_to_checkout` leaves
+   out a folder holding a `pyvenv.cfg`, said in Activity and still set aside (`treeCopy.ts`, #581).)
 8. **No lifecycle code contains the literal default branch name.** Everything
    operates on the item's resolved `base_branch`; a test greps `engine/` for it.
 
@@ -71,6 +73,8 @@ Between turns the same sync runs on demand (`Engine.syncWithBase`: the item's
 `sync_first`, `resume_after`, and plan approval before the implement turn
 starts unless `sync_first: false`, #217): never while a turn or op is live, pushed
 only if the branch is already on the remote, and a conflict goes to the session.
+In review, `unblock_item` with `sync_first` and a message rebases first when it can (`syncBeforeReviewTurn`, #617); a conflict there is
+aborted and the session resumes with the message either way, told whether its branch was rebased.
 A worker's rebase conflict is never the worker's integration step (HH-532): planestro leaves the rebase stopped at it
 (`op_data.rebase_continue`), the session edits only the conflicted files, and planestro continues the rebase, checks it
 (finished, clean, contains `origin/<base>`) and pushes it, or aborts it back to the old head and blocks `sync_conflict`;
@@ -88,6 +92,11 @@ A green run the base moved past is said in Activity (`green run for <sha> discar
 A red head the session changed nothing for is re-run once (`onSameRedRun`), then blocks `ci_red_parked`:
 nothing waits on a run that is not coming, and an item in review that nothing moves for `ci.stall_wake_min`
 wakes the orchestrator once (`review_stalled`, #201).
+A turn saved for the session that starts by itself (a usage pause, the automation pause) is something coming, never a stall,
+and its deferral is said once in Activity (`pending_turn.waits`); the wake names only tools that take an item that is not
+blocked, and `message_session` answers whether it started the turn (#580).
+A merge call that fails leaves the outcome unknown: the PR is read, and only GitHub reporting it `MERGED` on the head just
+validated carries on as merged; anything else stops as the failed call did (#582).
 A red epic whose failed log names files its base changed since it last synced, and none of its own, is not blocked:
 `op_data.base_wait` waits for the base to move, merges it in and lets CI run once more (`driveBaseWaits`, #204).
 A red run whose failed log matches `ci.infra_patterns` (or a built-in: disk full, runner lost) is the runner's: re-run once
@@ -95,11 +104,16 @@ under the same per-head `flake_rerun`, no fix turn, not counted; matched again i
 A cancelled or infra-red run on a head whose base has moved since it synced (`origin/<base>` not its ancestor) is never re-run:
 the wait ends (`stale_base`, `op_data.ci_resync`, once per head) and the chain syncs it for a new head; `sync_with_base` takes
 such an item in review, blocked or waiting, and `rerun_ci` refuses it naming `sync_with_base` (#533, #532).
+The local gate (`ci.mode: github-or-local`) runs in the heavy-run line when `heavy_runs` is on (`withHeavyLine`: the `HeavyLock`, said in
+Activity), and a head it found red (`last_red.local`) is re-run by `rerun_ci` through the same CI wait, once per head from the orchestrator (#616).
 A CI wait on a runner label that looks stalled or offline (`runners.ts`, read by the gh port's `runners`, cached 30 s; the
 orchestrator's `runner_status`, a worker's `runners_busy`) is said once per label: one banner and one `runner_stalled` wake for
 every item on it, never a triage each (`op_data.runner_stall`), and a runner taking a job again sends them back to CI (#216).
 A label is stalled when its runners are offline, or all busy with no job started or finished on it for `ci.timeout_min`
 (`LabelProgress`, in memory); a busy label whose jobs move is a queue, never a stall (#519).
+The runners API's `offline` is weighed against the jobs (#596): a runner a job in progress names is online (`runnerUp`), and a label a job
+was seen to start on inside `ci.timeout_min` is not offline (`startedMin`: a start, never a first reading or an API flip). Some of a label's
+runners offline while another works is a capacity note (`capacityNotes`: runner_status / runners_busy, the item's queue line), never a stall.
 A worker's heavy local run goes through `run_heavy` (`heavy_runs`, #218; matching Bash is redirected to it): one at a time
 (`HeavyLock`, in memory), each batch after any CI job on a `shared_labels` runner has ended, read from that same report.
 A batch or setup hook not yet started waits while paused (#534), in the same wait, abortable by the turn; a drain does not hold it.
@@ -107,8 +121,15 @@ Setup hooks of all worktrees share `concurrency.max_local_jobs` (1 by default: n
 queued again and said in Activity, before it blocks `hook_failed`, unless it timed out or could not start (`setupHookRetries`, #561).
 run_heavy is offered even with `heavy_runs` off, then with no lock or CI wait: the one run of any length past the CLI's 10-minute
 foreground cap (#502); a Bash call that hit the cap is told so, and the orchestrator counts either as one foreground harness run.
+A run_heavy call says where it stands while planestro holds it (#597, `HeavyCall`, in memory): Activity as it queues or starts to wait for CI,
+and runners_busy / runner_status list the held runs (who runs, who waits, behind what, how long); the app-server port answers a `held` call
+beside its one-at-a-time chain, and `report_blocked` is refused in words while the worker's own run_heavy is queued or running.
+What run_heavy runs is one judgment (`heavyVerdict`: nothing a deny refuses, only what the allow rules or, when on, the heavy
+patterns cover); a delegated Bash permission request carries its answer in one line, so a denial never points a worker at
+run_heavy for a command it refuses, and the refusal itself says what it would take (#583).
 A held item (`skip_merge`) skips only the merge: its new commits are pushed and its
 CI is polled from the tick, outside the merge chain (`driveHeld`).
+A rebase planestro finished for a held item in review (`op_data.rebased_from`) is pushed there too, leased to the head it rebased from (#594).
 Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
 `live-ports.ts`: worktrees share the ref store); transient git/gh errors are retried there.
 
@@ -139,6 +160,20 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   branch is deleted only when the user ticks it, leased to the tip they were shown, with the tips
   logged first; otherwise local cleanup needs a clean tree whose HEAD the remote holds. An iceboxed
   child still holds its epic open, and the epic says so. IN_REVIEW → ICEBOX goes only through it.
+- **Back to the backlog** (`Engine.returnToBacklog`, #584) is the undo of a submit, PLAN_IN_PROGRESS through IN_PROGRESS while
+  no pull request exists and the branch is not on the remote (read before anything is stopped): the turn stops, what was queued
+  for it, a block, a card and a hold are dropped, and the item goes to NOT_YET_SUBMITTED. Nothing is deleted: the worktree,
+  branch and conversation stay for the next submit, and the plan (or an epic's proposed children) moves to Notes, where the
+  next planner reads it. An epic goes back only while its breakdown is planned; a child stays its epic's child. It starts
+  nothing, so the orchestrator's `return_to_backlog` may do it in any wake (#73); past a pull request it is refused in words,
+  naming Discard. The routes send started work to it, never the bare transition.
+- The operator MCP may make the user's own taps only on the user's word and only with `operator_mcp.allow_card_actions`
+  (#577, off by default, read per call, written by no tool): `answer_decision` picks an option that carries an action through
+  `Triage.answerDecision` itself, only with the user's `word` (its own field, written to Activity and the journal, never part
+  of the answer; `actionRefusal` at the tap; a discard or close also needs `allow_decisions`, a remote branch's deletion stays
+  on the board), and `answer_audition` relays the picks through `Engine.respond`. `answer_question_card` (with `allow_actions`)
+  posts the user's answer in a `Q-<n>` thread as a `user` line that says it was relayed, waking `question_message`, or
+  resolves it with `close`. `allow_models` lets `create_item` / `edit_item` set an item's planner and implementer.
 - **Undo last turn** (#234): each worker implement/fix turn is bracketed by checkpoints of its worktree, read through a
   temporary index (the index's tree, every file git does not ignore, HEAD and the index kept as parents) under
   `refs/planestro/checkpoints/<item>/<n>/{before,after}`; refs are only added. The user's Undo (never an orchestrator tool)
@@ -161,6 +196,19 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   pictures attached since the previous one (`attached`) and its advisory `flags` (`{path, cell?, reason, severity?}`,
   also added by `add_note`). The item page shows them first (flagged first, compare pairs grouped by name); flags never
   touch approval, holds or the merge. A picture may be `attachments.image_max_bytes` (`managedLimit`).
+- The advisory evaluator (#569, `evaluator`, off by default; an item's authoritative `evaluate` overrides it) reads an item
+  in review's Description, Plan and `origin/<base>...<branch>` diff while CI is awaited and files `by: evaluator` flags
+  (`path` optional) on `review_handoff`, kept across the worker's next report. Advisory only: nothing it writes is read by
+  approval, a hold or the merge, and it never blocks, holds or reopens. It is no turn of the item's: a side task off the tick
+  (`engine/evaluator.ts`, as the audit), one at a time, no slot, no job, awaited by nothing, so the merge chain never sees it;
+  a look whose item merged, was taken over or discarded, or whose session started a turn, is ended and what stood is put back.
+  `evaluation` (operational) is its memory: the intent (`running`) is persisted before the model is asked, a restart asks once
+  more and never a third time, a quiet failure is retried once (#241), and `patch` (the diff's added and removed lines, hashed)
+  makes a rebase-only head no new look; `max_per_item` diffs per item. Beside the Plan it is given what Activity recorded after
+  `plan_approved_at` (`decidedSince`, #610: the user's and the orchestrator's decisions, messages, answers and unblock
+  instructions, newest kept), and a later decision replaces the plan; while a message or `pending_turn` waits it does not look. One capped custom turn on `evaluator.model` (else the
+  orchestrator's), Read/Grep/Glob and `report_evaluation` only, no `secret_env`; journaled `evaluation` and one `usage.turn`
+  (role `evaluator`, stage `evaluation`), never the item's totals. `wake_on_problem` (on by default) wakes `evaluation_flagged` once.
 - An item that returns to QUEUED after an icebox/backlog round-trip reuses the
   worktree it already has; setup hooks are not re-run.
 - A hold (`skip_merge`) carries its reason in `hold_reason`, which lasts exactly as long as the
@@ -279,6 +327,7 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   asks) and a `sed` or `awk` whose script only prints (`filterAt`: no `w`/`e`/`r`, no `system`/`getline`/`|`/`print >`) (#503).
   `git checkout <ref> -- <paths>` alone is allowed when git shows nothing uncommitted at or under any path, all inside
   the worktree (`restoreFromRef`, #537): the restore lands as a new commit; a dirty path or a bare `checkout --` parks.
+  A word quoted whole is text, so `.*` in a grep pattern is no glob (#615), unless the segment hands it to another shell (`RESHELLS`).
 - Semantic git commits only (`HH-143: approve plan`), scoped to the paths the
   mutation touched; telemetry is checkpointed (`planestro: checkpoint <ts>`).
 - Releases (`releases/<version>.md`) are a second file type beside items: status
@@ -313,6 +362,10 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   `account_missing` rather than bill the default login, and guards / `model_unavailable` are keyed per account. Out of usage
   with another account free, the engine files the card itself (`continue_on_account`, `wait_for_reset`; no triage); a
   conversation resumes only from the same store (`sameSessionStore`), else a fresh brief.
+- A provider guard is said on the banner under the top bar with its Retry (`guardSays`), and once its window has reset with
+  nothing to resume it (`guardNeedsYou`: `auto_resume` off or no `resume_at`) it is counted beside the items in "Needs you",
+  never as an item's `needs_you`; `get_state` lists `engine.provider_guards`; a threshold or warning reading under
+  `USAGE_GUARD_RESET_MARGIN_MS` (10 min) from its reset does not trip, a `rejected` one always does (#579).
 - A wait on a person (an item whose `needs_you` turns true, an open orchestrator question) is announced once
   (#224): `NeedsYouWatch` (`engine/needsYou.ts`) sees every store event, journals one `notification`
   (`on_needs_you`, with an absolute link) per wait key and runs `notifications.on_needs_you`. It holds back while a
@@ -325,6 +378,30 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   the first (Settings → Access); the link carries the code, never a token, and `/pair` only fills it in. `/pair` trades
   it for a token whose sha256 alone lands in `paired_devices` (planestro.local.yml), read on
   every request so a revocation applies to the next one. The page never sees a hash (`publicLocal`).
+- The guard's host list follows the machine (#599, `liveHosts`): on a wildcard bind the interface addresses and hostname are read again on a Host
+  miss (at most every `HOSTS_MISS_REREAD_MS`) and on a hit against a reading older than `HOSTS_MAX_AGE_MS`; `allowed_hosts` and the declared
+  Origins are read from `store.local` per request. The Host is only looked up, never added.
+- An item's MCP call cap (`mcp_budget`, else the row's `mcp_calls_per_item`) is counted as each call is let through (`op_data.mcp_calls`) and settled when
+  its result arrives (#598, `mcpBudget.ts`, `onMcpResult` from both ports): a call the server answered with an error is handed back, at most as many as the
+  cap itself; one with no answer (timeout, lost connection, interrupt) stays counted. The worker is told beside the error, and after 3 failures in a row its
+  next call is refused once, in words (`op_data.mcp_failed`).
+- A paid implementer's plan states its calls on a line `MCP budget: <n>` (`mcpBudgetOf`: a heading, bullet, numbered step or bold reads too, a list's `1.` under it never, #600).
+  The approval form offers `mcp_budget`, else that line, else `op_data.mcp_budget_suggested`: the number the orchestrator's refused `approve_plan` (`mcp_budget`) named,
+  kept only while PLAN_READY (`DataStore.mutateItem` drops it), never a budget; only the user's approval sets one (#157).
+- An HTTP MCP server may sign in with OAuth (#526, `mcpOAuth.ts`, on the MCP SDK's `client/auth.js` helpers): `oauth` beside the server in planestro.local.yml
+  holds what the user set (`client_id`, `client_secret`, `scope`), the client planestro registered (bound to its issuer and redirect) and the login (bound to the
+  url); all keys, `(set)` in `publicLocal`, never logged, journaled or prompted with. Sign-in is the user's, from this machine only (`McpSignIns`, in memory):
+  discovery from the 401 (RFC 9728 / 8414), https endpoints only, issuer and PKCE (S256) checked, `state`, `resource`, and a callback at `OAUTH_CALLBACK_PATH`,
+  the guard's one cross-site exception (`oauthCallbackNavigation`: that GET as a top-level navigation; single-use `state`, ten minutes, `iss` checked).
+  No turn waits on a sign-in: `mcpTurnAuth` renews the login in code as an implement or fix turn starts and a login that is missing or refused blocks `mcp_auth`
+  (never triaged: no tool signs in), its turn kept in `pending_turn`, never a session without the server. A finished sign-in is the evidence: `Engine.mcpSignedIn`
+  unblocks every item stopped on that server, but for one whose model names another that is still signed out (a new `BLOCKED (mcp_auth)` line says which). Claude gets the token as the server's `Authorization` header and a renewed one before the
+  call that needs it (`loginKeeper` → `setMcpServers`); the app-server bridge sends it itself (`McpLogin.fetch`, renewing on a 401). One renewal per server at a
+  time; a refused one ends the login (`lapsed`), an unreachable authorization server does not. `agent_sessions.mcp` holds names, so a renewed token moves nothing.
+  Sign-out deletes the login first, then asks the provider to revoke it (RFC 7009, best effort, the outcome said and kept in `lapsed`). A call on a login that
+  ended under a turn (signed out, lapsed, the server edited) is refused by the engine before it is made or counted (`mcpRefusal`: `onPermission`, and Claude's
+  PreToolUse `endedLoginHook`, so no allow rule passes it), said once in Activity; the turn goes on, and `loginKeeper` takes the server out of a Claude session.
+  Test answers `needs_sign_in` apart from unreachable; Import asks a header-less HTTP server once and marks one that answers 401.
 - Schema changes go through `packages/server/src/migrations` and bump
   `SCHEMA_VERSION`; a newer data dir opens read-only.
 - `planestro sample` (`packages/server/src/sample.ts`) is the no-credentials demo

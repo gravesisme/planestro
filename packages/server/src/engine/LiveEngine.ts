@@ -1,11 +1,12 @@
+import { isOAuth, signInNeeded } from '../mcpOAuth.ts';
 import { closesLine } from './issueImport.ts';
 import { itemModelSwitchOps } from '../providerSwitch.ts';
 import { join, relative, isAbsolute, extname, basename, matchesGlob } from 'node:path';
-import { DEBUG_MARKER, debugMarkerRefusal, Audition, AuditionPicks, auditionPicksProblem, auditionPickLines, auditionNote, auditionComplete, resumeEstimate, resumeRates, chooseTurnPath, minRaiseUsd, MIN_TURN_USD, FRESH_FLOOR_USD, type ResumeEstimate, type SessionContext, type ItemFrontmatter, validateParts, partsSummary, serializeItemFile, modelCapabilities, getSection, idNumber, slugify, isoLocal, renderPrompt, findTransition, waitsFor, fallbackChain, unavailableEntry, validateBreakdown, findModel, epicFlagOf, epicShapeOf, holdShapeOf, heldReasonOf, holdWaitsOnPerson, kindConversionRefusal, type EpicFlag, type ProposedChild, type BreakdownChild, type DecisionInput, type Decision, type ServerEvent, type Status, type RateLimitSnapshot, demoteH1, loopGreen, loopLine, loopTallyProblem, testRunShape, TEST_RUN, type HostLoad, type ModelDef, resolveAccount, guardKey, unavailableView, DEFAULT_ACCOUNT, type Account } from '@planestro/shared';
+import { DEBUG_MARKER, debugMarkerRefusal, Audition, AuditionPicks, auditionPicksProblem, auditionPickLines, auditionNote, auditionComplete, resumeEstimate, resumeRates, chooseTurnPath, minRaiseUsd, MIN_TURN_USD, FRESH_FLOOR_USD, type ResumeEstimate, type SessionContext, type ItemFrontmatter, validateParts, partsSummary, serializeItemFile, modelCapabilities, getSection, idNumber, slugify, isoLocal, renderPrompt, findTransition, waitsFor, fallbackChain, unavailableEntry, validateBreakdown, findModel, epicFlagOf, epicShapeOf, holdShapeOf, heldReasonOf, decisionOf, holdWaitsOnPerson, kindConversionRefusal, type EpicFlag, type ProposedChild, type BreakdownChild, type DecisionInput, type Decision, type ServerEvent, type Status, type RateLimitSnapshot, demoteH1, loopGreen, loopLine, loopTallyProblem, testRunShape, TEST_RUN, type HostLoad, type ModelDef, resolveAccount, guardKey, localClock, unavailableView, DEFAULT_ACCOUNT, type Account } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { Engine, SessionView } from './Engine.ts';
 import { matchesPathPattern, type Ports, type TurnPhase, type TurnResult, type TurnTools, type PermissionRequest, type CiQueue, type RunnerReport, type AccountCredentials } from './ports.ts';
-import { makePolicy, ruleFor, allowedByRules, BASE_ALLOWED } from './policy.ts';
+import { makePolicy, ruleFor } from './policy.ts';
 import { answeredCommand, commandShape, rulingText, parkedRefusal, permissionGrantRefusal } from './parks.ts';
 import { commandGrant, commandForms } from './sessions/nativeApproval.ts';
 import { workerCommandEnv } from './sessions/commandEnv.ts';
@@ -14,11 +15,13 @@ import { secretsNamedIn } from './secrets.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { NeedsYouWatch, type Wait } from './needsYou.ts';
 import { auditSlotDue, runEfficiencyAudit } from './efficiencyAudit.ts';
-import { runnerStatusText, stallWords, type RunnerStall } from './runners.ts';
-import { HeavyLock, ciOnSharedHost, heavyAllowRules, took } from './heavyRuns.ts';
+import { Evaluator } from './evaluator.ts';
+import { stallWords, type RunnerStall } from './runners.ts';
+import { HeavyLock, ciOnSharedHost, heavyVerdict, heavyRejection, took, type HeavyVerdict } from './heavyRuns.ts';
 import type { ReviewImage, ReviewDiff, UndoTurnPreview } from './Engine.ts';
 import { ReviewUndo } from './reviewUndo.ts';
 import { WorkerTools, ATTACH_PER_CALL } from './workerTools.ts';
+import { heavyQueueText, heavyBlockRefusal, type HeavyCall } from './heavyRuns.ts';
 import { Guards, USAGE_RESUME_GRACE_MS } from './guards.ts';
 import { CleanupReconcile } from './cleanupReconcile.ts';
 import { Epics } from './epics.ts';
@@ -70,6 +73,8 @@ export class LiveEngine implements Engine {
   private readonly ciWorkflow: string;
   readonly orchestrator: Orchestrator;
   private readonly needsYou: NeedsYouWatch;
+  /** The advisory evaluator (#569): a side task off the tick, like the audit; no turn, job or slot of any item's. */
+  private readonly evaluator: Evaluator;
   /** Attachments, the review hand-off, auditions and hand-offs between items (#404, seam 1). */
   private readonly workerTools: WorkerTools;
   /** The review panel and Undo last turn with its checkpoints (#404, seam 2). */
@@ -211,6 +216,7 @@ export class LiveEngine implements Engine {
       turns: this.turns,
       jobs: this.jobs,
       followUps: this.followUps,
+      pendingTurnWait: (id) => this.turnQueue.pendingTurnWait(id),
       get ciQueue() { return ciQueue(); },
       get baseSync() { return baseSync(); },
       now: () => this.now(),
@@ -258,6 +264,7 @@ export class LiveEngine implements Engine {
       wakeOrchestrator: (type, item, data) => this.wakeOrchestrator(type, item, data),
       announce: (event, title, message, item) => this.announce(event, title, message, item),
       withLocalJobSlot: (fn) => this.slots.withLocalJobSlot(fn),
+      withHeavyLine: (id, fn) => this.withHeavyLine(id, fn),
     });
     this.baseSync = new BaseSync({
       store,
@@ -350,6 +357,8 @@ export class LiveEngine implements Engine {
       retryOp: (id, by, message) => this.retryOp(id, by, message),
       continueAfterProviderSwitch: (id) => this.continueAfterProviderSwitch(id),
       driveEfficiencyAudit: () => this.driveEfficiencyAudit(),
+      driveEvaluations: () => this.evaluator.drive(),
+      superviseEvaluations: () => this.evaluator.supervise(),
       drivePendingTurns: () => this.drivePendingTurns(),
       nudgeStaleReviews: () => this.nudgeStaleReviews(),
       driveStaleBlocks: () => this.driveStaleBlocks(),
@@ -382,6 +391,7 @@ export class LiveEngine implements Engine {
       resumeNote: (id, reason) => this.resumeNote(id, reason),
       accountFor: (fm, def) => this.accountFor(fm, def),
       guarded: (runner, account) => this.guarded(runner, account),
+      guardWait: (runner, account) => this.guardWait(runner, account),
       accountTurnOptions: (account) => this.accountTurnOptions(account),
       budgetOf: (fm) => this.budgetOf(fm),
       resumeEstimateFor: (fm, model) => this.resumeEstimateFor(fm, model),
@@ -413,23 +423,29 @@ export class LiveEngine implements Engine {
       phaseFor: (status) => this.phaseFor(status),
       accountFor: (fm, def) => this.accountFor(fm, def),
       guarded: (runner, account) => this.guarded(runner, account),
+      guardWait: (runner, account) => this.guardWait(runner, account),
       clearSupersededStop: (id) => this.clearSupersededStop(id),
       afterTurn: (id, phase, result) => this.afterTurn(id, phase, result),
     });
     this.orchestrator = new Orchestrator(store, ports, {
-      message: (id, text) => this.message(id, text, 'orchestrator'),
+      message: (id, text) => this.deliverMessage(id, text, 'orchestrator'),
+      reviewStallOver: (id) => this.ciWatch.reviewStallOver(id),
       approvePlan: (id, notes, hold, syncFirst) => this.approvePlan(id, notes, 'orchestrator', { hold, syncFirst }),
       holdMerge: (id, reason) => this.orchestratorHolds(id, reason),
       convertKind: (id, to, why) => this.convertKind(id, to, 'orchestrator', why).catch((e) => (e as Error).message),
+      returnToBacklog: (id, why) => this.returnToBacklog(id, { by: 'orchestrator', why }).catch((e) => `refused: ${(e as Error).message}. Nothing was changed.`),
       planEpic: (id, why) => this.epics.planEpic(id, why),
       actionRefusal: (action) => this.triage.actionRefusal(action),
       submitForUser: (id, why) => this.triage.submitAsUser(id, why),
       requestPlanChanges: (id, m) => this.orchestratorRequestsPlanChanges(id, m),
       amendPlan: (id, m) => this.orchestratorAmendsPlan(id, m),
       planDelegated: (id) => this.planDelegated(this.store.requireItem(id).file.frontmatter),
+      suggestMcpBudget: (id, calls) => this.suggestMcpBudget(id, calls),
       handPlanToUser: (id, reason) => this.handPlanToUser(id, `the orchestrator left it to you: ${reason}`),
       planReviewEnded: (id) => this.handPlanToUser(id, 'the orchestrator reviewed it without deciding'),
       permissionsDelegated: () => this.permissionsDelegated(),
+      // run_heavy is an implementing worker's tool: a planner's request gets no line about it (#583).
+      heavyVerdict: (id, command) => (this.store.requireItem(id).file.frontmatter.status === 'PLAN_IN_PROGRESS' ? undefined : this.heavyJudge(id, Object.keys(this.store.local.secret_env ?? {}))?.(command)),
       decidePermission: (id, request, decision, reason) => this.orchestratorDecidesPermission(id, request, decision, reason),
       permissionReviewEnded: (id) => this.handPermissionToUser(id, 'the orchestrator looked at it without deciding'),
       handOff: (from, to, paths, note) => this.handOff(from, to, paths, note, 'orchestrator'),
@@ -449,13 +465,27 @@ export class LiveEngine implements Engine {
       resumeAfter: (id, items, message, prs, baseSynced) => this.resumeAfter(id, items, message, 'orchestrator', prs ?? [], { baseSynced: baseSynced === true }),
       finishFromWorktree: (id) => this.finishFromWorktree(id, 'orchestrator'),
       ciWorkflow: this.ciWorkflow,
-      runnerStatus: () => this.runnerStatus(),
+      runnerStatus: () => this.runnersAndHeavy(),
       askUserDecision: (id, input) => this.triage.askUserDecision(id, input),
       withdrawDecision: (id, reason) => this.triage.withdrawDecision(id, reason),
       triageEnded: (id) => this.triage.endTriage(id, 'the orchestrator looked at it without resolving it'),
       poke: () => this.poke(),
       usageSeen: (r, runner) => this.guards.usageSeen(r, runner),
     }, emit, (l, m) => this.note(l, m), () => this.guards.paused || this.guards.draining);
+    this.evaluator = new Evaluator({
+      store,
+      ports,
+      get stopping() { return stopping(); },
+      turns: this.turns,
+      now: () => this.now(),
+      note: (level, message) => this.note(level, message),
+      absWorktree: (rel) => this.absWorktree(rel),
+      modelFor: (row) => this.orchestrator.modelForWake(undefined, row),
+      guarded: (runner, account) => this.guarded(runner, account),
+      usageSeen: (r, key) => this.guards.usageSeen(r, key),
+      recordUnavailable: (def, limit, manual, account) => this.guards.recordUnavailable(def, limit, manual, account),
+      wakeOrchestrator: (type, item, data) => this.wakeOrchestrator(type, item, data),
+    });
     this.needsYou = new NeedsYouWatch(store, {
       announce: (w) => this.announceWait(w),
       now: () => Date.parse(this.now()),
@@ -501,7 +531,7 @@ export class LiveEngine implements Engine {
     for (const t of this.turns.values()) t.abort.abort();
     this.slots.wakeSlotWaiters();   // a turn waiting for a slot sees `stopping` and ends; stop() waits on its job
     this.auditAbort?.abort();
-    await Promise.allSettled([...this.jobs.values(), orchestratorStopped, this.auditing]);
+    await Promise.allSettled([...this.jobs.values(), orchestratorStopped, this.auditing, this.evaluator.stop()]);
   }
 
   // ---- guards (#404, seam 3): the pause, the usage and disk guards, model outages and drain live in guards.ts ----
@@ -541,7 +571,7 @@ export class LiveEngine implements Engine {
     return `${(this.store.config.notifications.base_url ?? this.opts.listenUrl ?? 'http://127.0.0.1:4300').replace(/\/+$/, '')}${path}`;
   }
   /** A store event: whether an item now needs you, or a question opened (NeedsYouWatch). */
-  observe(e: ServerEvent): void { this.needsYou.observe(e); if (e.type === 'config.updated') { this.guards.armModelResume(); this.slots.wakeSlotWaiters(); } }
+  observe(e: ServerEvent): void { this.needsYou.observe(e); if (e.type === 'item.updated') this.evaluator.supervise(e.id); if (e.type === 'config.updated') { this.guards.armModelResume(); this.slots.wakeSlotWaiters(); } }
   /** A client's heartbeat: someone is at a planestro tab, so a wait can be answered there before it is announced. */
   clientActive(): void { this.needsYou.clientActive(); }
 
@@ -654,6 +684,21 @@ export class LiveEngine implements Engine {
     // A paid-tool model's plan carries a budget a person approves (#157): never delegated.
     if (findModel(this.store.config, fm.implementer)?.user_approves_plans) return false;
     return Boolean(fm.auto_approve_plan) && fm.kind !== 'epic' && this.store.config.orchestrator.may_approve_plans && this.orchestrator.enabled;
+  }
+
+  /**
+   * The orchestrator's approve_plan on a plan that is the user's named a number of paid calls (#600, HH-985: the number
+   * reached the designer only as prose, beside an empty field). Kept as `op_data.mcp_budget_suggested` for the approval form
+   * to offer while the item is PLAN_READY (the store drops it past that, a new plan here). It sets and approves nothing:
+   * `mcp_budget` is still the user's alone (#157).
+   */
+  private suggestMcpBudget(id: string, calls: number): string | undefined {
+    const fm = this.store.requireItem(id).file.frontmatter;
+    const impl = findModel(this.store.config, fm.implementer);
+    if (fm.status !== 'PLAN_READY' || fm.kind === 'epic' || !impl?.mcp.length || !Number.isInteger(calls) || calls < 0) return undefined;
+    const said = `${calls} call${calls === 1 ? '' : 's'} to ${impl.mcp.join(', ')}`;
+    if (fm.op_data?.mcp_budget_suggested !== calls) this.store.mutateItem(id, [{ set: { op_data: { ...(fm.op_data ?? {}), mcp_budget_suggested: calls } } }, { activity: { actor: 'orchestrator', text: `suggests an MCP budget of ${said}: offered in the approval form, yours to set` } }], 'orchestrator', { commit: `${id}: MCP budget suggested` });
+    return `Your ${said} ${calls === 1 ? 'is' : 'are'} recorded as a suggestion for their approval form; nothing was approved and no budget was set.`;
   }
 
   /**
@@ -875,7 +920,13 @@ export class LiveEngine implements Engine {
     this.store.mutateItem(id, [{ unset: stale }, { activity: { actor: 'app', text: `the earlier stop (${fm.blocked_reason}) is cleared: the plan's revision turn answers it` } }], 'engine', { commit: `${id}: stop cleared by the plan's revision` });
   }
 
-  async message(id: string, text: string, by: 'user' | 'orchestrator' = 'user'): Promise<void> {
+  async message(id: string, text: string, by: 'user' | 'orchestrator' = 'user'): Promise<void> { await this.deliverMessage(id, text, by); }
+
+  /**
+   * A message for an item's session, and what became of it, in words (#580): the orchestrator's message_session answered
+   * "queued for the session" whether the turn started or the message waited an hour behind a usage pause.
+   */
+  private async deliverMessage(id: string, text: string, by: 'user' | 'orchestrator' = 'user'): Promise<string> {
     const item = this.store.requireItem(id);
     const fm = item.file.frontmatter;
     const phase = this.phaseFor(fm.status);
@@ -893,17 +944,20 @@ export class LiveEngine implements Engine {
         const pending = [...((fm.op_data?.pending_messages as string[] | undefined) ?? []), text];
         this.store.mutateItem(id, [{ set: { op_data: { ...(fm.op_data ?? {}), pending_messages: pending } } }, { activity: { actor: by, text: `message queued for its running ${what}: ${text}` } }], by, { commit: `${id}: message` });
         if (by === 'user') this.wakeOrchestrator('epic_message', id, { message: text, queued_for: `its running ${what}` });
-        return;
+        return `queued for its running ${what}, which reads it when its turn ends`;
       }
       if (by === 'orchestrator') throw new Error(`epic ${id} has no session past its breakdown; message its children (${this.store.derived(item).children.join(', ') || 'none yet'}) or annotate_item the epic`);
       this.store.mutateItem(id, [{ activity: { actor: 'user', text: `message: ${text}` } }, { activity: { actor: 'app', text: 'an epic has no session of its own past its breakdown: passed to the orchestrator for its children' } }], 'user', { commit: `${id}: message` });
       this.wakeOrchestrator('epic_message', id, { message: text });
-      return;
+      return 'passed to the orchestrator for the epic\'s children';
     }
     if (this.turns.has(id) || this.jobs.has(id) || fm.op_data?.pending_turn) {
       const pending = [...((fm.op_data?.pending_messages as string[] | undefined) ?? []), text];
       this.store.mutateItem(id, [{ set: { op_data: { ...(fm.op_data ?? {}), pending_messages: pending } } }, { activity: { actor: 'user', text: `message queued: ${text}` } }], 'user');
-      return;
+      if (this.turns.has(id)) return `queued: ${id}'s session is in a turn now, and the message goes to it as its next turn`;
+      const saved = this.turnQueue.pendingTurnWait(id);
+      if (saved) return `queued with the turn already saved for ${id}'s session, which has not started: ${saved.why}. They go to the session together${saved.lifts ? ' once that ends' : '; that is what has to change first'}`;
+      return `queued: a step is running on ${id} (a CI wait, a sync or a merge step), and the message goes to its session as its next turn when that step ends, before its pull request merges`;
     }
     // A session parked on its question (or a permission) takes the message with the answer (#128, HH-259): a designer
     // decision that changes the brief is not held back until someone answers, and does not wake it a second time.
@@ -911,7 +965,7 @@ export class LiveEngine implements Engine {
     if (parked) {
       const pending = [...((fm.op_data?.pending_messages as string[] | undefined) ?? []), text];
       this.store.mutateItem(id, [{ set: { op_data: { ...(fm.op_data ?? {}), pending_messages: pending } } }, { activity: { actor: by === 'orchestrator' ? 'orchestrator' : 'user', text: `message queued: ${text} (it reaches the session with the answer to its ${fm.awaiting === 'question' || fm.awaiting_data?.kind === 'question' ? 'question' : fm.awaiting === 'audition' ? 'audition' : 'permission request'})` } }], by === 'orchestrator' ? 'orchestrator' : 'user');
-      return;
+      return `queued: ${id}'s session is parked on a question, a permission request or an audition, and the message reaches it with that answer`;
     }
     if (fm.awaiting && fm.awaiting !== 'user') throw new Error(`${id} is awaiting ${fm.awaiting}; answer that first`);
     // A message that resumes a blocked session is the answer to the block (unblock-with-message
@@ -919,6 +973,12 @@ export class LiveEngine implements Engine {
     // that then reported done sat IN_PROGRESS as "blocked" forever and no PR was ever opened.
     this.store.mutateItem(id, [{ unset: ['awaiting', 'awaiting_data', 'triage', ...(fm.blocked ? ['blocked', 'blocked_reason'] : [])] }, { activity: { actor: 'user', text: `message: ${text}` } }], 'user');
     this.runJob(id, () => this.runTurnFor(id, phase, `${this.resumeNote(id, 'a message from the user')}\n\nMessage from the user:\n\n${text}`));
+    // The turn's admission checks run before its first await: one a pause or a usage guard held back is saved by now.
+    const held = this.turnQueue.pendingTurnWait(id);
+    if (held) return `saved, not started: nothing was live on ${id}, so the message is its session's next turn, which waits (${held.why})${held.lifts ? ' and starts by itself once that ends' : ''}`;
+    const now = this.store.requireItem(id).file.frontmatter;
+    if (now.blocked) return `not started: ${id} blocked as its turn was about to start (${now.blocked_reason}); see its Activity`;
+    return `started: nothing was live on ${id}, so its session's ${phase} turn starts now with the message`;
   }
 
   async respond(id: string, payload: Record<string, unknown>, by: 'user' | 'orchestrator' = 'user'): Promise<void> {
@@ -1418,8 +1478,14 @@ export class LiveEngine implements Engine {
     if (!this.store.config.code_repo.github) return 'not available: code_repo.github is not configured, so there are no GitHub runners to read';
     try {
       const r = await this.readRunners();
-      return r ? runnerStatusText(r.report, this.github, r.at) : 'not available: this planestro cannot read runners';
+      return r ? this.ciWatch.runnersSaid(r) : 'not available: this planestro cannot read runners';
     } catch (e) { return `not available: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`; }
+  }
+  /** The same, with the heavy local runs planestro holds beside the runners (#597): a queued run_heavy is told from a hung one here; `me`'s are marked. */
+  async runnersAndHeavy(me?: string): Promise<string> {
+    const said = await this.runnerStatus();
+    const q = heavyQueueText([...this.heavyCalls], Date.now(), me);
+    return q ? `${said}\n\n${q}` : said;
   }
 
   // ---- cleanup and reconcile (#404, seam 4): cleanup, the reconciler and every move-aside live in cleanupReconcile.ts ----
@@ -1546,8 +1612,9 @@ export class LiveEngine implements Engine {
       if (cur.status === 'PLAN_IN_PROGRESS') ops.push({ transition: { to: 'PLAN_READY', actor: 'engine' } });
       // A new plan is a new decision: whoever had it last time, it starts with the orchestrator again if delegated,
       // and whether it reads as an epic is judged again from this plan alone.
-      const { plan_handed_back: _spent, plan_retry_turns: _retried, looks_like_epic: _earlier, ...opData } = cur.op_data ?? {};
-      if (cur.op_data?.plan_handed_back || cur.op_data?.plan_retry_turns || cur.op_data?.looks_like_epic || epic) ops.push({ set: { op_data: { ...opData, ...(epic ? { looks_like_epic: epic } : {}) } } });
+      // So is a budget the orchestrator suggested for the plan this one replaces (#600).
+      const { plan_handed_back: _spent, plan_retry_turns: _retried, looks_like_epic: _earlier, mcp_budget_suggested: _replaced, ...opData } = cur.op_data ?? {};
+      if (cur.op_data?.plan_handed_back || cur.op_data?.plan_retry_turns || cur.op_data?.looks_like_epic || cur.op_data?.mcp_budget_suggested !== undefined || epic) ops.push({ set: { op_data: { ...opData, ...(epic ? { looks_like_epic: epic } : {}) } } });
       if (delegated) ops.push({ set: { awaiting: 'orchestrator' } });
       if (epic) ops.push({ activity: { actor: 'app', text: `this reads as an epic, not one item: ${epic.reason}. Approval is refused; convert it to an epic` } });
       const stated = epic ? null : holdShapeOf(plan);
@@ -1649,6 +1716,13 @@ export class LiveEngine implements Engine {
           s.mutateItem(id, [{ activity: { actor: 'app', text: `report_blocked refused: ${unread} message${unread === 1 ? '' : 's'} from the user ${unread === 1 ? 'is' : 'are'} waiting for the session` } }], 'engine');
           return `Not recorded: the user wrote to you while you worked (${unread} message${unread === 1 ? '' : 's'}), and planestro does not block over a message you have not read. End your turn now without reporting blocked: ${unread === 1 ? 'it reaches' : 'they reach'} you as your next message. If you are still blocked after reading ${unread === 1 ? 'it' : 'them'}, call report_blocked then.`;
         }
+        // A block filed while the worker's own run_heavy is queued or running is a misread of the wait (#597, HH-975):
+        // refused in words with where the call stands. The call's answer comes; a block after it is taken.
+        const heavy = heavyBlockRefusal([...this.heavyCalls], id, Date.now());
+        if (heavy) {
+          s.mutateItem(id, [{ activity: { actor: 'app', text: heavy.activity } }], 'engine');
+          return heavy.said;
+        }
         if (parts !== undefined) this.recordParts(id, parts);
         const cur = s.requireItem(id).file.frontmatter;
         // A retry of a block that did land (#167): no second block, triage or wake.
@@ -1660,7 +1734,7 @@ export class LiveEngine implements Engine {
       hand_off: async (to, paths, note) => this.handOff(id, to, paths, note, 'worker'),
       request_audition: async (audition) => this.workerTools.requestAudition(id, audition),
       get_item: async () => serializeItemFile(s.requireItem(id).file),
-      runners_busy: async () => this.runnerStatus(),
+      runners_busy: async () => this.runnersAndHeavy(id),
       // Offered always (#502): the one way a worker holds a run past the CLI's 10-minute foreground cap; `enabled` adds the turn-taking.
       run_heavy: async (commands: string[]) => this.runHeavy(id, commands),
     };
@@ -1668,6 +1742,25 @@ export class LiveEngine implements Engine {
 
   // ---- heavy local runs (#218) ----
   private readonly heavyLock = new HeavyLock();
+  /** The run_heavy calls in flight, in call order (#597): what runners_busy and a refused report_blocked say of a queued one. In memory. */
+  private readonly heavyCalls = new Set<HeavyCall>();
+  /**
+   * The local CI gate in the heavy-run line (#616): with `heavy_runs` on it takes the same lock a worker's run_heavy does,
+   * first come first served, so it never runs beside one. Said in Activity as it queues; waiting on the lock is not
+   * waiting on a person. With `heavy_runs` off it runs at once, as before.
+   */
+  private async withHeavyLine<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    if (!this.store.config.heavy_runs.enabled) return fn();
+    const say = (text: string) => this.store.mutateItem(id, [{ activity: { actor: 'app', text: `local gate: ${text}` } }], 'engine');
+    const holder = this.heavyLock.holder;
+    const t0 = Date.now();
+    if (holder !== undefined) say(`queued behind ${holder}'s heavy run`);
+    const release = await this.heavyLock.acquire(id);
+    try {
+      if (holder !== undefined) say(`waited ${took(Date.now() - t0)} for ${holder}'s heavy run`);
+      return await fn();
+    } finally { release?.(); }
+  }
   /** The daily efficiency audit in flight (#348): one at a time, off the tick. */
   private auditing?: Promise<unknown>;
   private auditAbort?: AbortController;
@@ -1706,6 +1799,18 @@ export class LiveEngine implements Engine {
     return write;
   }
   /**
+   * How run_heavy judges a command for this item (#583): its policy without the heavy redirects, and `heavyVerdict`.
+   * run_heavy's own call and the orchestrator's permission wake both go through here. Undefined: no worktree to run in.
+   */
+  private heavyJudge(id: string, secretNames: string[]): ((command: string) => HeavyVerdict) | undefined {
+    const item = this.store.requireItem(id); const fm = item.file.frontmatter;
+    if (!fm.worktree) return undefined;
+    const cwd = this.absWorktree(fm.worktree);
+    const rules = this.store.permissionRules();
+    const policy = makePolicy(this.store.config, this.store.derived(item).base_branch!, cwd, { env: secretNames }, rules);
+    return (command) => heavyVerdict(command, { config: this.store.config, policy, allow: rules.allow, cwd });
+  }
+  /**
    * A worker's heavy local run: what its rules (or the project's heavy patterns) let it run, in its worktree, one heavy
    * run at a time, each batch after any CI job on a runner sharing this host (`heavy_runs.shared_labels`) has ended.
    * The waits are the lock and CI, never a person (invariant 2); a turn that is stopped stops waiting. With
@@ -1719,14 +1824,12 @@ export class LiveEngine implements Engine {
     const item = this.store.requireItem(id); const fm = item.file.frontmatter;
     if (!fm.worktree) return 'Rejected: this item has no worktree to run in.';
     const cwd = this.absWorktree(fm.worktree);
-    const rules = this.store.permissionRules();
     // What secret_env hands the worker's session reaches its heavy runs (#501); what they print comes back redacted.
     const secrets = this.turnRunner.secretEnv(id);
-    const policy = makePolicy(this.store.config, this.store.derived(item).base_branch!, cwd, { env: Object.keys(secrets ?? {}) }, rules);
+    const judge = this.heavyJudge(id, Object.keys(secrets ?? {}))!;
     for (const command of commands) {
-      const why = policy.deny({ tool: 'Bash', input: { command } });
-      if (why) return `Rejected: ${why} Nothing was run.`;
-      if (!allowedByRules({ tool: 'Bash', input: { command } }, [...BASE_ALLOWED.implement, ...rules.allow, ...heavyAllowRules(this.store.config)], cwd)) return `Rejected: run_heavy runs only commands your allow rules or the project's heavy_runs.patterns permit, and \`${command.slice(0, 200)}\` is neither. Nothing was run.`;
+      const refused = heavyRejection(command, judge(command));
+      if (refused) return refused;
     }
     // The command sees what the worker's own commands would (#228), by its runner.
     const env = workerCommandEnv(this.store.config.models.find((m) => m.id === fm.implementer)?.runner ?? 'claude', this.store.config, secrets, id);
@@ -1735,13 +1838,22 @@ export class LiveEngine implements Engine {
     const say = (text: string) => this.store.mutateItem(id, [{ activity: { actor: 'app', text: `heavy run: ${text}` } }], 'engine');
     const out: string[] = [];
     const t0 = Date.now();
-    const holder = cfg.enabled ? this.heavyLock.holder : undefined;
-    const release = cfg.enabled ? await this.heavyLock.acquire(id, signal) : () => {};
-    if (!release) return 'Stopped: this turn was stopped while waiting for the heavy-run lock. Nothing was run.';
-    // A run says nothing while it runs: the quiet-turn watchdog leaves the turn alone until it answers (#502).
+    // Where the call stands, for as long as planestro holds it (#597); a state it is already in keeps its start.
+    const call: HeavyCall = { id, since: t0, state: 'running', stateSince: t0 };
+    const at = (state: HeavyCall['state'], what?: string, label = '') => { if (call.state !== state) call.stateSince = Date.now(); Object.assign(call, { state, what, label }); };
+    // A call says nothing while planestro holds it, queued or running: the quiet-turn watchdog leaves the turn alone
+    // until it answers (#502; from the call, not from the lock: a turn queued behind a long run was "quiet", #597).
     const turn = this.turns.get(id);
     if (turn) turn.heavy = (turn.heavy ?? 0) + 1;
+    const holder = cfg.enabled ? this.heavyLock.holder : undefined;
+    this.heavyCalls.add(call);
+    let release: (() => void) | undefined;
     try {
+      // Said as it queues, not only once it has waited (#597): the item shows a queue, never forty silent minutes.
+      if (holder !== undefined) { at('queued', holder); say(`queued behind ${holder}'s heavy run (position ${[...this.heavyCalls].filter((c) => c.state === 'queued').length} in line)`); }
+      release = cfg.enabled ? await this.heavyLock.acquire(id, signal) : () => {};
+      if (!release) return 'Stopped: this turn was stopped while waiting for the heavy-run lock. Nothing was run.';
+      at('running', commands[0], commands.length > 1 ? `batch 1/${commands.length}: ` : '');
       if (holder !== undefined) { const w = `waited ${took(Date.now() - t0)} for ${holder}'s heavy run`; out.push(w); say(w); }
       for (const [i, command] of commands.entries()) {
         const label = commands.length > 1 ? `batch ${i + 1}/${commands.length}: ` : '';
@@ -1754,6 +1866,7 @@ export class LiveEngine implements Engine {
           }
           if (this.guards.paused) {
             if (held === undefined) { held = Date.now(); say(`${label}held while automation is paused`); }
+            at('paused', undefined, label);
             await this.untilResumed(signal, cfg.poll_s * 1000);
             continue;
           }
@@ -1764,12 +1877,16 @@ export class LiveEngine implements Engine {
             try { const r = await this.readRunners(cfg.poll_s * 1000); busy = r ? ciOnSharedHost(r.report, cfg.shared_labels) : []; if (!r) unread = 'the runners cannot be read here (no code_repo.github or no runner report), so nothing was waited for'; }
             catch (e) { unread = `the runners could not be read (${(e as Error).message.replace(/\s+/g, ' ').slice(0, 160)}), so nothing was waited for`; }
             if (!busy.length) break;
+            // Said once as the wait starts (#597), and again with its length once it is over.
+            if (!first) say(`${label}waiting for CI on ${cfg.shared_labels.join(', ')} (${busy.join('; ')})`);
             first ??= busy;
+            at('ci', busy.join('; '), label);
             await this.sleep(cfg.poll_s * 1000);
           }
         }
         if (first) { const w = `${label}waited ${took(Date.now() - w0)} for CI on ${cfg.shared_labels.join(', ')} (${first.join('; ')})`; out.push(w); say(w); }
         else if (unread && i === 0) out.push(unread);
+        at('running', command, label);
         const r0 = Date.now();
         const r = await this.ports.proc.run(command, { cwd, timeoutMs: cfg.timeout_min * 60_000, ...env, ...(signal ? { signal } : {}) });
         await this.recordTestRun(id, cwd, { command, ok: r.code === 0, ms: Date.now() - r0 }, 'run_heavy');
@@ -1779,7 +1896,7 @@ export class LiveEngine implements Engine {
       }
       say(`ran ${commands.length === 1 ? `\`${commands[0].slice(0, 120)}\`` : `${commands.length} batches`} in ${took(Date.now() - t0)}`);
       return out.join('\n');
-    } finally { release(); if (turn) { turn.heavy = (turn.heavy ?? 1) - 1; turn.lastOutputAt = Date.now(); } }
+    } finally { this.heavyCalls.delete(call); release?.(); if (turn) { turn.heavy = (turn.heavy ?? 1) - 1; turn.lastOutputAt = Date.now(); } }
   }
 
   /**
@@ -1885,6 +2002,12 @@ export class LiveEngine implements Engine {
   }
   /** Whether that account's usage guard holds its new turns. */
   private guarded(runner: string, account?: string): boolean { return Boolean(this.store.local.engine.provider_guards?.[guardKey(runner, account)]); }
+  /** That guard, in words, with when it is due to lift: what a turn it holds back is said to wait for (#580). */
+  private guardWait(runner: string, account?: string): string {
+    const key = guardKey(runner, account);
+    const g = this.store.local.engine.provider_guards?.[key];
+    return `${key} is paused by the usage guard${g?.resume_at ? ` until ${localClock(g.resume_at)}` : g?.resets_at ? ` (its window resets at ${localClock(g.resets_at)}; resumed by hand)` : ' until it is resumed'}`;
+  }
   private guardedFor(fm: { account?: string }, def: ModelDef): boolean {
     const acct = this.accountFor(fm, def);
     return 'account' in acct && this.guarded(def.runner ?? 'claude', acct.account.name);
@@ -2388,6 +2511,13 @@ export class LiveEngine implements Engine {
     // A stop that is planestro's own (a server-side git or gh failure, a restart mid-op) is retried the
     // same way with a message too: the session can't fix it, and resuming it cost a turn and a re-block (#211).
     const engineStop = LiveEngine.engineStop(fm);
+    // A stop for an MCP sign-in (#526) kept the turn it stopped (`pending_turn`): with no new instruction, clearing the stop
+    // is all there is to do. The saved turn starts by itself on the next pass, or when a pause or a usage guard lifts.
+    if (!message && fm.blocked && fm.blocked_reason === 'mcp_auth' && fm.op_data?.pending_turn && !this.busyWith(id)) {
+      this.store.mutateItem(id, [{ unset: ['blocked', 'blocked_reason', 'awaiting', 'awaiting_data', 'triage'] }, { activity: { actor: by === 'engine' ? 'app' : by, text: `unblocked${by === 'engine' ? ' (its MCP server is signed in)' : ''}: the turn that was stopped starts by itself${this.guards.paused ? ' once automation is resumed' : ''}` } }], by, { commit: `${id}: unblock (mcp_auth)` });
+      this.poke();
+      return;
+    }
     // A rebase left stopped for a session that is no longer coming to it (HH-532) is aborted: the item goes on from its branch as it was.
     if (fm.op_data?.rebase_continue && !fm.op_data?.pending_turn && !this.busyWith(id)) await this.baseSync.dropHeldRebase(id, 'unblocked');
     if ((!message || (engineStop && !opts.fresh)) && !opts.retried && fm.blocked && !this.busyWith(id)) {
@@ -2404,6 +2534,28 @@ export class LiveEngine implements Engine {
     // five minutes later; with a message, or a retry that declined, clearing the flag alone left it MERGED until then.
     else if (fm.status === 'MERGED') this.runJob(id, () => this.cleanupReconcile.cleanup(id));
     else void this.tick();
+  }
+
+  /**
+   * An MCP server was signed in (#526): the evidence an `mcp_auth` stop waited for. Every item stopped on it whose model
+   * lists that server goes on, by the engine's own unblock (the turn it stopped is saved, and starts when the pause and
+   * the guards allow). One a person has taken over is left to them (taking over cleared its stop and its saved turn), and one whose model lists another server that still
+   * has no login stays stopped, saying which. Read from the store alone: the turn's own start renews and proves the login.
+   */
+  mcpSignedIn(server: string): void {
+    for (const item of this.store.listItems()) {
+      const fm = item.file.frontmatter;
+      if (!fm.blocked || fm.blocked_reason !== 'mcp_auth') continue;
+      const def = findModel(this.store.config, fm.implementer);
+      if (!def?.mcp.includes(server)) continue;
+      const say = (text: string) => this.store.mutateItem(item.id, [{ activity: { actor: 'app', text } }], 'engine');
+      // A take-over clears the stop itself, so none should be here; if one is, it is the person's.
+      if (fm.taken_over) continue;
+      const waiting = def.mcp.flatMap((name) => { const spec = this.store.local.mcp_servers[name]; const why = isOAuth(spec) ? signInNeeded(spec) : undefined; return why ? [{ name, why }] : []; });
+      // The newest BLOCKED line is the reason the item page shows: it now names the server that is still missing.
+      if (waiting.length) { say(`BLOCKED (mcp_auth): ${waiting[0].name} needs signing in: Settings → MCP servers (${waiting[0].why}). ${server} is signed in now; ${def.label} names ${waiting.map((w) => w.name).join(' and ')} too, so no session was started without ${waiting.length > 1 ? 'them' : 'it'}.`); continue; }
+      void this.unblock(item.id, undefined, 'engine').catch((e) => this.note('error', `${item.id}: could not unblock after ${server} was signed in: ${(e as Error).message}`));
+    }
   }
 
   /** One file over `review.max_file_bytes` stops the item before a pull request carries it anywhere. */
@@ -2615,6 +2767,7 @@ export class LiveEngine implements Engine {
     if (!why) throw new Error('say why it is discarded: it goes on the closed pull request');
     let refusal = this.discardRefusal(id);
     if (refusal) throw new Error(refusal);
+    this.evaluator.abort(id, 'you discarded this item');
     // A live turn is stopped and waited for: nothing is removed under a running session.
     if (this.turns.has(id)) {
       const { ops, said } = this.stopSessionWork(id, 'you discarded this item');
@@ -2688,6 +2841,110 @@ export class LiveEngine implements Engine {
       if (from && this.store.getItem(from)) this.store.mutateItem(from, [{ activity: { actor: 'app', text: `${id} discarded: ${why}. It is no longer one of this epic's children.` } }], 'engine', { commit: `${from}: ${id} discarded` });
       this.note('info', `${id}: discarded`);
       return [`${id} discarded`, ...(from ? [`taken off epic ${from}`] : []), ...said].join('; ');
+    } finally { this.jobs.delete(id); release(); void this.tick(); }
+  }
+
+  // ---- back to the backlog (#584) ----
+  /**
+   * Why this item cannot go back to Not yet submitted, or null: what returnToBacklog would throw before it reads the
+   * remote. It takes what has no pull request yet (queued, planning, a plan waiting, in progress; and the Icebox, for the
+   * user); past that the way out is Discard, and the refusal says so.
+   */
+  returnToBacklogRefusal(id: string, by: 'user' | 'orchestrator' = 'user'): string | null {
+    const item = this.store.getItem(id);
+    if (!item) return `there is no item ${id}`;
+    const fm = item.file.frontmatter; const d = this.store.derived(item);
+    const discard = 'Dropping it is a discard (Discard on its page, discard_item), which closes the pull request and says what becomes of the branch';
+    if (fm.status === 'NOT_YET_SUBMITTED') return `${id} is already Not yet submitted`;
+    if (by !== 'user' && fm.taken_over) return `${id} is the user's (taken over by hand): they move it`;
+    if (fm.pr) return `${id} has pull request #${fm.pr}, so it is past the point where a submit is undone. ${discard}`;
+    if (fm.status === 'IN_REVIEW') return `${id} is in review, so it is past the point where a submit is undone. ${discard}`;
+    if (fm.status === 'MERGED' || fm.status === 'FINISHED') return `${id} is ${fm.status}: its work has landed, and nothing of it goes back to Not yet submitted${fm.status === 'FINISHED' ? ' (the user reopens a finished item on its page)' : ''}`;
+    if (d.flavor === 'epic' && fm.status === 'IN_PROGRESS') return `${id} is an epic whose breakdown was approved: its children${fm.branch ? ` and its integration branch ${fm.branch}` : ''} exist. Send its children back, or discard them; the epic waits on them`;
+    if (d.flavor === 'external') return `${id} is implemented outside planestro: nothing of planestro's runs for it, and the user moves it on the board`;
+    if (!findTransition(fm.status, 'NOT_YET_SUBMITTED', by, d.flavor)) return `${id} is ${fm.status === 'ICEBOX' ? 'in the Icebox' : fm.status}: ${by === 'user' ? 'it does not go back to Not yet submitted from there' : 'bringing it back from there is the user\'s move'}`;
+    if (this.jobs.has(id) && !this.turns.has(id)) return `${id} has a step running (${fm.op?.replace(/_/g, ' ') ?? 'an engine step'}); move it back when that ends`;
+    return null;
+  }
+
+  /**
+   * Back to Not yet submitted (#584): a submit undone after work started. HH-947 was submitted too early and began
+   * planning within the second; nothing took it back, a hold only kept its pull request from merging, and the one way
+   * out was a discard. This stops the live turn (and waits for it), drops what was queued for the session, a block,
+   * a card and a hold, and returns the item to the backlog. Nothing is deleted (invariant 7): the worktree, the branch
+   * and the conversation stay, so a later submit picks them up (startItem), and the plan goes to Notes, where its next
+   * planner reads it. Work in progress goes back only while nothing of it is on the remote; with a pull request, or a
+   * pushed branch, it is a discard. An epic goes back while its breakdown is planned; a child stays its epic's child.
+   * It starts nothing (#73), so the orchestrator may do it too. Returns what happened; throws before anything is changed.
+   */
+  async returnToBacklog(id: string, opts: { by?: 'user' | 'orchestrator'; why?: string } = {}): Promise<string> {
+    const by = opts.by ?? 'user';
+    let refusal = this.returnToBacklogRefusal(id, by);
+    if (refusal) throw new Error(refusal);
+    const brief = (e: unknown) => (e as Error).message.replace(/\s+/g, ' ').slice(0, 200);
+    {
+      // Work in progress is an undo only while it is all here: a branch on the remote is work that was handed over.
+      const fm = this.store.requireItem(id).file.frontmatter;
+      if (fm.status === 'IN_PROGRESS' && fm.branch) {
+        const branch = fm.branch;
+        const remote = await this.ports.git.remoteBranchSha(this.repo, branch).catch((e) => { throw new Error(`${id} stays where it is: whether its branch ${branch} is on the remote could not be read (${brief(e)}), and pushed work does not go back to Not yet submitted. Try again, or discard it`); });
+        if (remote) throw new Error(`${id}'s branch ${branch} is on the remote (tip ${remote.slice(0, 7)}): its work was pushed, so it is past the point where a submit is undone. Dropping it is a discard (Discard on its page, discard_item), which says what becomes of the branch`);
+        refusal = this.returnToBacklogRefusal(id, by);
+        if (refusal) throw new Error(refusal);
+      }
+    }
+    const stopWhy = `${by === 'user' ? 'you' : 'the orchestrator'} moved this item back to Not yet submitted`;
+    const stopped: string[] = [];
+    // A live turn is stopped and waited for, as a discard does: the item is not moved under a running session.
+    if (this.turns.has(id)) {
+      const { ops, said } = this.stopSessionWork(id, stopWhy);
+      stopped.push(...said);
+      if (ops.length || said.length) this.store.mutateItem(id, [...ops, { activity: { actor: 'app', text: `going back to Not yet submitted: stopped ${said.join(', ')}` } }], 'engine');
+      await this.jobs.get(id)?.catch(() => undefined);
+      refusal = this.returnToBacklogRefusal(id, by);
+      if (refusal) throw new Error(refusal);
+    }
+    let release!: () => void;
+    this.jobs.set(id, new Promise<void>((r) => { release = r; }));
+    try {
+      const item = this.store.requireItem(id); const fm = item.file.frontmatter;
+      const from = fm.status;
+      const { ops, said } = this.stopSessionWork(id, stopWhy);
+      const dropped = said.filter((x) => !stopped.includes(x));
+      if (fm.blocked) dropped.push(`its block (${fm.blocked_reason ?? 'blocked'})`);
+      if (fm.awaiting === 'user') dropped.push(decisionOf(fm) ? 'its decision card' : 'its wait on you');
+      if (from === 'PLAN_READY') dropped.push(fm.kind === 'epic' ? 'its breakdown\'s wait for approval' : `its plan's wait for approval${fm.awaiting === 'orchestrator' ? ' (the orchestrator\'s review)' : ''}`);
+      const held = heldReasonOf(fm);
+      const epic = fm.kind === 'epic';
+      const carried = this.planForNotes(id,
+        `### ${epic ? 'Breakdown proposed' : 'Plan written'} before this went back to the backlog (${this.now().slice(0, 10)})`,
+        epic ? 'Its planner proposed this before the epic went back to Not yet submitted; it was not approved. Start the breakdown from it: check it against the code as it is now, keep what holds, and hand in the whole breakdown.'
+          : `Its planner wrote this before the item went back to Not yet submitted${fm.plan_approved_at && from === 'IN_PROGRESS' ? '; it had been approved, and implementation had started in the worktree' : '; it was not approved'}. Start from it: check it against the code as it is now, keep what holds, and hand in the whole plan.`);
+      const notes = getSection(item.file, 'Notes').trim();
+      const kept: string[] = [];
+      if (fm.worktree) {
+        // Said, never judged: whatever the worktree holds stays in it.
+        const dirt = await this.worktreeDirt(this.absWorktree(fm.worktree)).then((w) => w.dirty.length + w.byproducts.length).catch(() => undefined);
+        kept.push(`its worktree ${fm.worktree}${fm.branch && !epic ? ` and branch ${fm.branch}` : ''} ${fm.branch && !epic ? 'are' : 'is'} kept as ${fm.branch && !epic ? 'they are' : 'it is'}${dirt ? ` (${dirt} uncommitted file${dirt === 1 ? '' : 's'} in it)` : ''}: nothing was deleted, and submitting the item again picks ${fm.branch && !epic ? 'them' : 'it'} up`);
+      }
+      if (fm.session_id || Object.keys(fm.agent_sessions ?? {}).length) kept.push('its conversation is kept');
+      if (carried) kept.push(`the ${epic ? 'breakdown' : 'plan'} is kept in Notes, where its next planner reads it`);
+      if (held || fm.skip_merge) kept.push(`its hold is dropped${held ? ` (${held})` : ''}: an item that is not submitted has no pull request to hold`);
+      if (fm.parent) kept.push(`it is still a child of epic ${fm.parent}, which waits on it`);
+      const why = opts.why?.trim();
+      this.store.mutateItem(id, [
+        ...ops,
+        { transition: { to: 'NOT_YET_SUBMITTED', actor: by } },
+        // What the transition does not clear: a stop is over with the work it stopped, and the next plan is approved anew.
+        { unset: ['blocked', 'blocked_reason', 'resume_after', 'plan_revisions', 'plan_approved_at'] },
+        ...(carried ? [{ section: 'Notes', body: notes ? `${notes}\n\n${carried}` : carried } as ItemOp, { section: 'Plan', body: '' } as ItemOp] : []),
+        { activity: { actor: by, text: `moved back to Not yet submitted from ${from.replace(/_/g, ' ')}${why ? `: ${why}` : ''}${dropped.length ? `; dropped ${dropped.join(', ')}` : ''}` } },
+        ...(kept.length ? [{ activity: { actor: 'app', text: kept.join('; ') } } as ItemOp] : []),
+      ], by, { commit: `${id}: back to the backlog` });
+      this.heldPolledAt.delete(id);
+      if (fm.parent && this.store.getItem(fm.parent) && from !== 'QUEUED' && from !== 'ICEBOX') this.store.mutateItem(fm.parent, [{ activity: { actor: 'app', text: `${id} went back to Not yet submitted${why ? `: ${why}` : ''}. It is still one of this epic's children, and the epic waits on it.` } }], 'engine', { commit: `${fm.parent}: ${id} back to the backlog` });
+      this.note('info', `${id}: back to Not yet submitted from ${from}`);
+      return [`${id} is back in Not yet submitted`, ...(stopped.length || dropped.length ? [`stopped ${[...stopped, ...dropped].join(', ')}`] : []), ...kept].join('; ');
     } finally { this.jobs.delete(id); release(); void this.tick(); }
   }
 
@@ -2785,14 +3042,9 @@ export class LiveEngine implements Engine {
       }
     }
     // The text crosses over: the new kind's planner reads Notes (plan-item and plan-epic both quote them).
-    const plan = getSection(item.file, 'Plan').trim();
-    const proposed = (was === 'epic' ? fm.awaiting_data?.children : epicFlagOf(fm)?.children) as ProposedChild[] | undefined;
-    const carried = plan || proposed?.length ? [
-      `### ${was === 'epic' ? 'Breakdown proposed while this was an epic' : 'Plan written while this was one item'} (converted ${this.now().slice(0, 10)})`, '',
-      to === 'epic' ? 'Its planner planned this request as one item. Start the breakdown from it: keep what holds, and split the work into children.' : 'The epic planner proposed this before it became one item. Plan it as one piece of work; the children only show how the work divides.',
-      ...(plan ? ['', plan] : []),
-      ...(proposed?.length ? ['', 'Children proposed:', ...proposed.map((c, i) => `- ${i}: **${c.title}**${c.implementer ? ` (${c.implementer})` : ''}${c.depends_on?.length ? `, after ${c.depends_on.join(', ')}` : ''}${c.description ? ` — ${c.description}` : ''}`)] : []),
-    ].join('\n') : '';
+    const carried = this.planForNotes(id,
+      `### ${was === 'epic' ? 'Breakdown proposed while this was an epic' : 'Plan written while this was one item'} (converted ${this.now().slice(0, 10)})`,
+      to === 'epic' ? 'Its planner planned this request as one item. Start the breakdown from it: keep what holds, and split the work into children.' : 'The epic planner proposed this before it became one item. Plan it as one piece of work; the children only show how the work divides.');
     const notes = getSection(item.file, 'Notes').trim();
     const reset = fm.status !== 'NOT_YET_SUBMITTED' && fm.status !== 'ICEBOX';
     const a = (text: string, actor: 'user' | 'orchestrator' | 'app' = by): ItemOp => ({ activity: { actor, text } });
@@ -2814,6 +3066,22 @@ export class LiveEngine implements Engine {
     return { said: `${said}; left in the backlog (${d.flavor !== 'worker' ? 'an external item is not planned' : d.base_branch_error ?? 'its dependencies are not merged yet'})` };
   }
 
+  /**
+   * An item's plan, and the children its planner proposed, as one block for Notes: the section every planner's prompt
+   * quotes (plan-item and plan-epic), so planning already paid for is in front of the next one. '' when there is neither.
+   */
+  private planForNotes(id: string, heading: string, lead: string): string {
+    const item = this.store.requireItem(id); const fm = item.file.frontmatter;
+    const plan = getSection(item.file, 'Plan').trim();
+    const proposed = ((fm.kind ?? 'item') === 'epic' ? fm.awaiting_data?.children : epicFlagOf(fm)?.children) as ProposedChild[] | undefined;
+    if (!plan && !proposed?.length) return '';
+    return [
+      heading, '', lead,
+      ...(plan ? ['', plan] : []),
+      ...(proposed?.length ? ['', 'Children proposed:', ...proposed.map((c, i) => `- ${i}: **${c.title}**${c.implementer ? ` (${c.implementer})` : ''}${c.depends_on?.length ? `, after ${c.depends_on.join(', ')}` : ''}${c.description ? ` — ${c.description}` : ''}`)] : []),
+    ].join('\n');
+  }
+
   // ---- take-over: a person finishes the item by hand (dogfood p28) ----
   /**
    * Everything that would drive this item's session, stopped: the live turn is aborted through its
@@ -2825,6 +3093,8 @@ export class LiveEngine implements Engine {
   private stopSessionWork(id: string, why: string): { ops: ItemOp[]; said: string[] } {
     const fm = this.store.requireItem(id).file.frontmatter;
     const said: string[] = [];
+    // The evaluator's look at it (#569) ends too: advisory, so it is not among what is said to have been stopped.
+    this.evaluator.abort(id, why);
     const turn = this.turns.get(id);
     if (turn) { this.scheduler.stoppedFor.set(id, why); turn.abort.abort(); said.push(`its ${turn.phase} turn`); }
     const followUp = this.followUps.delete(id);

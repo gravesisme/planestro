@@ -18,9 +18,11 @@ import { LiveEngine } from './engine/LiveEngine.ts';
 import { makePorts } from './engine/makePorts.ts';
 import { VALIDATED_CLAUDE_VERSION, VALIDATED_CODEX_VERSION } from './compat.ts';
 import { TOOL_VERSION } from './config.ts';
-import { allowedHosts, bindHost, isLoopbackBind, linkRefusal, requestGuard } from './guard.ts';
+import { allowedHosts, bindHost, isLoopbackBind, linkRefusal, liveHosts, requestGuard } from './guard.ts';
 import { PortInUseError } from './exitCodes.ts';
 import { Pairing, pairingGuard, pairingRoutes } from './pairing.ts';
+import { McpSignIns, mcpOAuthRoutes } from './mcpOAuth.ts';
+import { publicLocal } from './routes/views.ts';
 import type { HandedPort } from './portHandoff.ts';
 
 export interface ServeOptions { dataDir: string; port?: number; host?: string; mock?: boolean; engineFactory?: (store: DataStore, emit: (e: ServerEvent) => void) => Engine; log?: (level: string, msg: string) => void;
@@ -88,12 +90,16 @@ export async function startServer(o: ServeOptions) {
   const engine = (o.engineFactory ?? defaultFactory)(store, emit);
   observer = engine;
   const app = new Hono();
-  // Before every route, the WebSocket upgrade included: see guard.ts.
-  app.use('*', requestGuard(allowedHosts(host, store.local.allowed_hosts), (l, m) => log(l, m), { lanOnly: store.local.lan_access || !isLoopbackBind(host), declared: store.local.allowed_hosts }));
+  // Before every route, the WebSocket upgrade included: see guard.ts. The machine's addresses and allowed_hosts are read as
+  // they stand, never frozen at startup (#599): a Mac that wakes on another network answers its new address with no restart.
+  const allowedNow = () => store.local.allowed_hosts;
+  app.use('*', requestGuard(liveHosts(host, allowedNow), (l, m) => log(l, m), { lanOnly: store.local.lan_access || !isLoopbackBind(host), declared: allowedNow }));
   // Then a paired device's token from anywhere but this machine (#403): this machine needs none, as before.
   const pairing = new Pairing(store);
   app.use('*', pairingGuard(pairing, (l, m) => log(l, m)));
   pairingRoutes(app, pairing, { host, port });
+  // Worker MCP servers that sign in with OAuth (#526): Settings starts one, the provider sends the browser back here.
+  mcpOAuthRoutes(app, store, new McpSignIns(store), { host, port }, publicLocal, { onSignedIn: (name) => engine.mcpSignedIn?.(name) });
   // The API's JSON only (the state payload runs to megabytes, too slow for a phone on slow Wi-Fi); never /ws or /mcp's streams.
   app.use('/api/*', compress({ contentTypeFilter: /^application\/json/ }));
   app.route('/api', apiRoutes(store, engine, consoles));

@@ -15,8 +15,10 @@ export function reviewImagesOf(item: Pick<ItemView, 'frontmatter'>): Attachment[
   return item.frontmatter.attachments.filter(isImageAttachment).sort((a, b) => b.added_at.localeCompare(a.added_at));
 }
 
-/** The worker's advisory flags on its last hand-off (#372). */
-export const reviewFlagsOf = (item: Pick<ItemView, 'frontmatter'>): ReviewFlag[] => item.frontmatter.review_handoff?.flags ?? [];
+/** A flag on a file: every worker's flag is one. */
+export type FileFlag = ReviewFlag & { path: string };
+/** The worker's advisory flags on its last hand-off (#372). The evaluator's findings (#569, `by`) are not pictures to look at: EvaluatorFindings lists them. */
+export const reviewFlagsOf = (item: Pick<ItemView, 'frontmatter'>): FileFlag[] => (item.frontmatter.review_handoff?.flags ?? []).filter((f): f is FileFlag => !f.by && typeof f.path === 'string');
 
 /**
  * The pictures the gallery shows (#372): the latest hand-off's, when it attached any that are still on the item;
@@ -44,7 +46,7 @@ const safe = (s: string) => s.replace(/[\/\\]/g, '-').replace(/[^A-Za-z0-9._-]+/
  * The flags on one file: a branch path matches as is; an attachment matches the worktree path it was copied from
  * (`tmp/shots/a.png` is attached as `tmp-shots-a.png`) or that path's file name.
  */
-export function flagsFor(flags: ReviewFlag[], file: { path: string; attachment?: boolean }): ReviewFlag[] {
+export function flagsFor(flags: FileFlag[], file: { path: string; attachment?: boolean }): FileFlag[] {
   if (!flags.length) return [];
   if (!file.attachment) return flags.filter((f) => f.path === file.path);
   const name = attachmentName(file.path);
@@ -117,7 +119,7 @@ export function ReviewGallery({ item }: { item: ItemView }) {
   const shown = new Set(images.flatMap(own));
   const loose = flags.filter((f) => !shown.has(f));
   const group = (g: Attachment[]) => g.length > 1 ? <div key={g[0].path} className="review-group">{g.map((a) => figure(a, own(a)))}</div> : figure(g[0], own(g[0]));
-  const figure = (a: Attachment, own: ReviewFlag[]) => {
+  const figure = (a: Attachment, own: FileFlag[]) => {
     const url = `/${a.path}`;
     const role = pairRole(attachmentName(a.path));
     return (
