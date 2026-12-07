@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- A grep filter whose quoted pattern holds `.*` no longer parks a command the rules allow (#615):
+  `godot --headless … | grep -vE "^WARNING: .*leaked" | tail -30` asked for a ruling every time under a
+  `Bash(godot --headless*)@worktree` rule, because `.*` was read as a glob that could reach `..`. A word quoted whole is
+  text; one a shell would glob, or one handed to another shell (`sh -c`, `xargs`, `find -exec`), is judged as before.
+- `unblock_item` with `sync_first` and a message on an item in review rebases its branch before the session resumes
+  (#617), pushed with a lease. When it cannot (a conflict, uncommitted changes), the session still gets the message, and
+  both it and the orchestrator are told the branch was not rebased.
+- The local CI gate (`ci.mode: github-or-local`) waits its turn in the heavy-run line when `heavy_runs` is on, and
+  `rerun_ci` runs it again for a head it found red (#616): once per head from the orchestrator, as for a GitHub run.
 - Settings → models can set "Only you approve its plans" (#612): the Add and Edit dialogs had no control for
   `user_approves_plans`, so a row made there for a paid MCP server let the orchestrator approve its plans with no budget
   of yours. A row's first MCP server now ticks it, the row shows "you approve its plans", and a row with a server but

@@ -68,6 +68,8 @@ export interface MergePipelineContext {
   announce(event: 'on_merge', title: string, message: string, item?: string): void;
   /** A local job slot, for the local gate's check command. */
   withLocalJobSlot<T>(fn: () => Promise<T>): Promise<T>;
+  /** The local gate's place in the heavy-run line (#616): after the run_heavy calls ahead of it, never beside one. */
+  withHeavyLine<T>(id: string, fn: () => Promise<T>): Promise<T>;
 }
 
 /** The order the merge queue takes items in: merge_order, then rank, then the oldest PR. */
@@ -616,7 +618,8 @@ export class MergePipeline {
     if (verdict === 'blocked') {
       if (cfg.mode === 'github-or-local' && cfg.local_check_command) {
         this.ctx.store.mutateItem(id, [{ set: { op: 'running_local_checks', op_started_at: this.ctx.now() } }, { activity: { actor: 'app', text: `GitHub Actions is blocked; running local gate: ${cfg.local_check_command}` } }], 'engine');
-        const r = await this.ctx.withLocalJobSlot(() => this.ctx.ports.proc.run(cfg.local_check_command!, { cwd: this.ctx.absWorktree(fm.worktree!), timeoutMs: cfg.timeout_min * 60_000 }));
+        // In the heavy-run line (#616): HH-1016's gate ran beside three workers' run_heavy batches and went red twice on rc=137 timeouts.
+        const r = await this.ctx.withHeavyLine(id, () => this.ctx.withLocalJobSlot(() => this.ctx.ports.proc.run(cfg.local_check_command!, { cwd: this.ctx.absWorktree(fm.worktree!), timeoutMs: cfg.timeout_min * 60_000 })));
         if (r.code !== 0) { await this.ctx.ciWatch.onCiRed(id, opId, headSha, `local checks exited ${r.code}\n${(r.stdout + r.stderr).split('\n').filter((l) => /FAIL|Error/i.test(l)).slice(-40).join('\n')}`, 'local'); return; }
         // Remembered for this head, so the chain's own look at it counts the local gate as its green.
         const cur = this.ctx.store.requireItem(id).file.frontmatter;

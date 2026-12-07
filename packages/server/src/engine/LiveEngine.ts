@@ -264,6 +264,7 @@ export class LiveEngine implements Engine {
       wakeOrchestrator: (type, item, data) => this.wakeOrchestrator(type, item, data),
       announce: (event, title, message, item) => this.announce(event, title, message, item),
       withLocalJobSlot: (fn) => this.slots.withLocalJobSlot(fn),
+      withHeavyLine: (id, fn) => this.withHeavyLine(id, fn),
     });
     this.baseSync = new BaseSync({
       store,
@@ -1743,6 +1744,23 @@ export class LiveEngine implements Engine {
   private readonly heavyLock = new HeavyLock();
   /** The run_heavy calls in flight, in call order (#597): what runners_busy and a refused report_blocked say of a queued one. In memory. */
   private readonly heavyCalls = new Set<HeavyCall>();
+  /**
+   * The local CI gate in the heavy-run line (#616): with `heavy_runs` on it takes the same lock a worker's run_heavy does,
+   * first come first served, so it never runs beside one. Said in Activity as it queues; waiting on the lock is not
+   * waiting on a person. With `heavy_runs` off it runs at once, as before.
+   */
+  private async withHeavyLine<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    if (!this.store.config.heavy_runs.enabled) return fn();
+    const say = (text: string) => this.store.mutateItem(id, [{ activity: { actor: 'app', text: `local gate: ${text}` } }], 'engine');
+    const holder = this.heavyLock.holder;
+    const t0 = Date.now();
+    if (holder !== undefined) say(`queued behind ${holder}'s heavy run`);
+    const release = await this.heavyLock.acquire(id);
+    try {
+      if (holder !== undefined) say(`waited ${took(Date.now() - t0)} for ${holder}'s heavy run`);
+      return await fn();
+    } finally { release?.(); }
+  }
   /** The daily efficiency audit in flight (#348): one at a time, off the tick. */
   private auditing?: Promise<unknown>;
   private auditAbort?: AbortController;
