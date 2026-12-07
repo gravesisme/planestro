@@ -515,12 +515,12 @@ Its prompt is `evaluate-handoff` in the prompt library ([Prompts](prompts.md)), 
 |---|---|---|
 | `evaluator.enabled` | `false` | Check each item's hand-off. An item's `evaluate` overrides it. |
 | `evaluator.model` | unset | The model row that reads the diff; unset, the orchestrator's. It must be one that can orchestrate. A cheaper model than the orchestrator's is usually enough. |
-| `evaluator.budget_usd` | `0.5` | The hard cap on one check, for a runner that reports dollars. |
+| `evaluator.budget_usd` | `1` | The hard cap on one check, for a runner that reports dollars. |
 | `evaluator.budget_tokens` | `60000` | The cap for a runner that reports tokens. |
 | `evaluator.max_diff_chars` | `60000` | How much of the diff goes into the prompt before files are cut or named only. |
 | `evaluator.max_per_item` | `3` | How many different diffs of one item are checked. |
 | `evaluator.timeout_min` | `10` | A check with no report after this long is ended and said in Activity. |
-| `evaluator.wake_on_problem` | `false` | A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`) to judge it. planestro still holds and blocks nothing for a finding; the orchestrator may message the worker or hold the pull request with its own tools. |
+| `evaluator.wake_on_problem` | `true` | A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`) to judge it. planestro still holds and blocks nothing for a finding; the orchestrator may message the worker or hold the pull request with its own tools. |
 
 ### Releases
 

@@ -553,14 +553,15 @@ export const Config = z.object({
   evaluator: z.object({
     enabled: z.boolean().default(false),
     model: z.string().min(1).optional(),
-    budget_usd: z.number().positive().default(0.5),
+    /** 1: HH's first week (88 checks on Opus 5.5) had a median of $0.50 and a maximum of $0.89, and 0.5 ended three of the first on the cap. */
+    budget_usd: z.number().positive().default(1),
     budget_tokens: z.number().int().positive().default(60_000),
     max_diff_chars: z.number().int().min(2000).default(60_000),
     max_per_item: z.number().int().positive().default(3),
     timeout_min: z.number().positive().default(10),
-    /** A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`); it still blocks and holds nothing by itself. */
-    wake_on_problem: z.boolean().default(false),
-  }).default({ enabled: false, budget_usd: 0.5, budget_tokens: 60_000, max_diff_chars: 60_000, max_per_item: 3, timeout_min: 10, wake_on_problem: false }),
+    /** A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`); it still blocks and holds nothing by itself. On unless switched off. */
+    wake_on_problem: z.boolean().default(true),
+  }).default({ enabled: false, budget_usd: 1, budget_tokens: 60_000, max_diff_chars: 60_000, max_per_item: 3, timeout_min: 10, wake_on_problem: true }),
   test_runs: z.object({
     /** Command prefixes that run tests, e.g. `npm test`, `./tools/run_checks.sh`. Empty: nothing is recorded. */
     patterns: z.array(z.string().min(1)).default([]),
