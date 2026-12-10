@@ -39,6 +39,7 @@ function run() {
     : /SHOW/.test(prompt) ? { outcome: 'done', summary: 'Drew three icons.', question: null, attach: { paths: ['a.png', 'b.png'], note: 'the icons' }, audition: null }
     : /PICK/.test(prompt) ? { outcome: 'question', summary: 'Pick an icon.', question: null, attach: null, audition: { title: 'Icons', roles: [{ id: 'icon', name: 'App icon', where: null, prompt: null, pick: null, kept: null, takes: ['a.png', 'b.png'] }] } }
     : /WRONG/.test(prompt) ? { outcome: 'question', summary: 'Pick an icon.', question: null, audition: { title: 'Icons', roles: [] } }
+    : /CHOOSE/.test(prompt) ? { outcome: 'done', summary: 'Two icons.', question: null, hold: null, ask: { question: 'Which icon?', why: null, options: [{ label: 'Flat', detail: null, paths: ['a.png'], recommended: null }, { label: 'Shaded', detail: 'with a soft shadow', paths: ['b.png'], recommended: true }] } }
     : /UNREAD/.test(prompt) ? { outcome: 'blocked', summary: 'stuck on the art', question: null }
     : /GIVE/.test(prompt) ? { outcome: 'done', summary: 'Generated icon.png and committed it.', question: null, hand_off: { to: 'TP-2', paths: ['icon.png'], note: 'the icon' } }
     : { outcome: 'done', summary: 'Generated icon.png and committed it.', question: null };
@@ -51,7 +52,7 @@ function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'planestro-fakecodex-'));
   const bin = join(dir, 'codex'); writeFileSync(bin, FAKE); chmodSync(bin, 0o755);
   const calls: string[] = []; const output: string[] = []; const questions: unknown[][] = [];
-  const tools = { report_done: async (s: string, _parts?: unknown, hold?: string) => { calls.push(`done:${s}${hold ? ` (hold: ${hold})` : ''}`); return 'ok'; }, report_blocked: async (s: string) => { calls.push(`blocked:${s}`); return /stuck on the art/.test(s) ? 'Not recorded: the user wrote to you while you worked (1 message).' : 'Recorded. End your turn now.'; }, add_note: async (m: string, attach?: string[]) => { calls.push(`note:${m}:${(attach ?? []).join(',')}`); return 'Attached for the user: a.png, b.png.'; }, request_audition: async (a: any) => { calls.push(`audition:${JSON.stringify(a)}`); return a.roles.length ? 'Audition recorded by planestro: the user hears the takes.' : 'Rejected: roles: at least one.'; }, hand_off: async (to: string, paths: string[], note: string) => { calls.push(`hand_off:${to}:${paths.join(',')}:${note}`); return 'Delivered'; } } as unknown as TurnTools;
+  const tools = { report_done: async (s: string, _parts?: unknown, hold?: string, _attach?: string[], _review?: string, _flags?: unknown, ask?: unknown) => { calls.push(`done:${s}${hold ? ` (hold: ${hold})` : ''}${ask ? ` (ask: ${JSON.stringify(ask)})` : ''}`); return 'ok'; }, report_blocked: async (s: string) => { calls.push(`blocked:${s}`); return /stuck on the art/.test(s) ? 'Not recorded: the user wrote to you while you worked (1 message).' : 'Recorded. End your turn now.'; }, add_note: async (m: string, attach?: string[]) => { calls.push(`note:${m}:${(attach ?? []).join(',')}`); return 'Attached for the user: a.png, b.png.'; }, request_audition: async (a: any) => { calls.push(`audition:${JSON.stringify(a)}`); return a.roles.length ? 'Audition recorded by planestro: the user hears the takes.' : 'Rejected: roles: at least one.'; }, hand_off: async (to: string, paths: string[], note: string) => { calls.push(`hand_off:${to}:${paths.join(',')}:${note}`); return 'Delivered'; } } as unknown as TurnTools;
   const opts = (prompt: string, extra: Partial<AgentTurnOptions> = {}): AgentTurnOptions => ({ itemId: 'TP-1', phase: 'implement', cwd: dir, prompt, systemAppend: 'RULES', extraDirs: ['/data'], tools, onQuestion: async (q) => { questions.push(q); }, onOutput: (t) => output.push(t), ...extra });
   const args = () => JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')) as string[];
   return { port: new LiveCodexPort(bin), bin, opts, calls, output, questions, args, dir };
@@ -143,6 +144,18 @@ describe('LiveCodexPort (against a recorded fake codex)', () => {
     expect(r.done).toBe('Generated icon.png and committed it.');
     expect(t.calls).toEqual(['hand_off:TP-2:icon.png:the icon', 'done:Generated icon.png and committed it.']);
     expect(FINAL_SCHEMA.required).toContain('hand_off'); // structured output: every property is required, so the field is always there (null when unused)
+  });
+
+  it("an exec turn's final message carries a choice for the user, filed through report_done (#627)", async () => {
+    const t = setup();
+    const r = await t.port.runTurn(t.opts('CHOOSE one'));
+    expect(r.done).toBe('Two icons.');
+    // the schema's nulls are left out: the engine reads it as the tool path's `ask`
+    expect(t.calls).toEqual(['done:Two icons. (ask: {"question":"Which icon?","options":[{"label":"Flat","paths":["a.png"]},{"label":"Shaded","detail":"with a soft shadow","paths":["b.png"],"recommended":true}]})']);
+    expect(t.output).toContain('ask: ok'); // what planestro answered (a refused choice is said there) reaches the session's output
+    expect(FINAL_SCHEMA.required).toContain('ask');
+    expect(parseFinal('{"outcome":"done","summary":"s","question":null,"ask":null}')?.ask).toBeUndefined();
+    expect(parseFinal('{"outcome":"done","summary":"s","question":null,"ask":"which?"}')?.ask).toBeUndefined();
   });
 
   it('an exec turn attaches pictures and puts takes to the user through the same tools (#491, LM-66)', async () => {
