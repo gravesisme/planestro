@@ -48,6 +48,17 @@ export const FINAL_SCHEMA = {
       required: ['title', 'roles'],
       additionalProperties: false,
     },
+    // What report_done's `ask` does for a session with tools (#624, #627): a choice put to the user, as cards.
+    ask: {
+      type: ['object', 'null'],
+      properties: {
+        question: { type: 'string' },
+        why: { type: ['string', 'null'] },
+        options: { type: 'array', items: { type: 'object', properties: { label: { type: 'string' }, detail: { type: ['string', 'null'] }, paths: { type: ['array', 'null'], items: { type: 'string' } }, recommended: { type: ['boolean', 'null'] } }, required: ['label', 'detail', 'paths', 'recommended'], additionalProperties: false } },
+      },
+      required: ['question', 'why', 'options'],
+      additionalProperties: false,
+    },
     hand_off: {
       type: ['object', 'null'],
       properties: { to: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } }, note: { type: 'string' } },
@@ -55,11 +66,11 @@ export const FINAL_SCHEMA = {
       additionalProperties: false,
     },
   },
-  required: ['outcome', 'summary', 'question', 'hold', 'parts', 'attach', 'audition', 'hand_off'],
+  required: ['outcome', 'summary', 'question', 'hold', 'parts', 'attach', 'audition', 'ask', 'hand_off'],
   additionalProperties: false,
 } as const;
 
-export interface CodexFinal { outcome: 'done' | 'blocked' | 'question'; summary: string; question: string | null; /** Done, but the pull request must not merge yet: what it waits for (#97). */ hold?: string | null; hand_off?: { to: string; paths: string[]; note: string } | null; parts?: unknown[] | null; /** Pictures for the user, as add_note's `attach`. */ attach?: { paths: string[]; note: string }; /** Takes to pick from, as request_audition's argument. */ audition?: unknown }
+export interface CodexFinal { outcome: 'done' | 'blocked' | 'question'; summary: string; question: string | null; /** Done, but the pull request must not merge yet: what it waits for (#97). */ hold?: string | null; hand_off?: { to: string; paths: string[]; note: string } | null; parts?: unknown[] | null; /** Pictures for the user, as add_note's `attach`. */ attach?: { paths: string[]; note: string }; /** Takes to pick from, as request_audition's argument. */ audition?: unknown; /** A choice for the user at hand-off, as report_done's `ask`. */ ask?: unknown }
 
 /** An audition as request_audition takes it: the schema's nulls (strict output has no optional keys) left out. */
 const withoutNulls = (v: unknown): unknown => (Array.isArray(v) ? v.map(withoutNulls) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, withoutNulls(x)])) : v);
@@ -74,7 +85,7 @@ export function parseFinal(text: string | undefined): CodexFinal | undefined {
       const hand_off = h && typeof h === 'object' && typeof h.to === 'string' && Array.isArray(h.paths) && h.paths.every((p) => typeof p === 'string') ? { to: h.to, paths: h.paths, note: typeof h.note === 'string' ? h.note : '' } : null;
       const a = v.attach;
       const attach = a && typeof a === 'object' && Array.isArray(a.paths) && a.paths.length && a.paths.every((p) => typeof p === 'string') ? { paths: a.paths, note: typeof a.note === 'string' ? a.note : '' } : undefined;
-      return { outcome: v.outcome, summary: v.summary, question: typeof v.question === 'string' ? v.question : null, ...(typeof v.hold === 'string' && v.hold.trim() ? { hold: v.hold.trim() } : {}), hand_off, ...(Array.isArray(v.parts) && v.parts.length ? { parts: v.parts } : {}), ...(attach ? { attach } : {}), ...(v.audition && typeof v.audition === 'object' ? { audition: withoutNulls(v.audition) } : {}) };
+      return { outcome: v.outcome, summary: v.summary, question: typeof v.question === 'string' ? v.question : null, ...(typeof v.hold === 'string' && v.hold.trim() ? { hold: v.hold.trim() } : {}), hand_off, ...(Array.isArray(v.parts) && v.parts.length ? { parts: v.parts } : {}), ...(attach ? { attach } : {}), ...(v.audition && typeof v.audition === 'object' ? { audition: withoutNulls(v.audition) } : {}), ...(v.ask && typeof v.ask === 'object' ? { ask: withoutNulls(v.ask) } : {}) };
     }
   } catch { /* not JSON */ }
   return undefined;
@@ -137,7 +148,7 @@ export class LiveCodexPort implements AgentPort {
     // There is no system-prompt flag: the worker rules ride at the top of the prompt, every turn. The project's
     // skills (#238) ride once, with a new thread: a resumed one holds them already, and exec has no tool to ask with.
     const skills = o.skills && !o.resume ? skillsInPrompt(projectSkills(o.cwd)) : '';
-    const prompt = `${o.systemAppend.trim()}\n\n${APPLY_PATCH_NOTE}\n\n${IMAGE_TOOL_NOTE}${skills ? `\n\n${skills}` : ''}\n\n---\n\n${o.prompt.trim()}\n\nEnd your turn with ONLY the JSON object described above: {"outcome": "done" | "blocked" | "question", "summary": "...", "parts": [...] or null, "question": "..." or null, "hold": null or "<what the pull request waits for>", "attach": null or {"paths": ["<images in your worktree, relative>"], "note": "<what they show>"}, "audition": null or {"title": "<what is auditioned>", "roles": [{"id": "<short id>", "name": "<what the role is>", "where": null or "<where it plays>", "prompt": null or "<what the takes were made from>", "pick": null or <how many to keep>, "kept": null or [<takes kept earlier>], "takes": ["<new candidate files, relative>"]}]}, "hand_off": null or {"to": "<item id that waits on this one>", "paths": ["<files in your worktree, relative>"], "note": "<what they are and how to use them>"}}. Use attach to show the user pictures you made (the whole set a request names, not a sample). Use audition when the user is to hear or see takes and pick before you build on one: give outcome "question" and a summary of what is auditioned, and planestro resumes you with the picks. Use hand_off only when another backlog item needs files you made before your branch merges. Use hold only with "done", and only when the pull request must not merge yet because the plan or the request says it waits for something ("until TD-12 has merged"): planestro then keeps it out of the merge queue until the user releases it.`;
+    const prompt = `${o.systemAppend.trim()}\n\n${APPLY_PATCH_NOTE}\n\n${IMAGE_TOOL_NOTE}${skills ? `\n\n${skills}` : ''}\n\n---\n\n${o.prompt.trim()}\n\nEnd your turn with ONLY the JSON object described above: {"outcome": "done" | "blocked" | "question", "summary": "...", "parts": [...] or null, "question": "..." or null, "hold": null or "<what the pull request waits for>", "attach": null or {"paths": ["<images in your worktree, relative>"], "note": "<what they show>"}, "audition": null or {"title": "<what is auditioned>", "roles": [{"id": "<short id>", "name": "<what the role is>", "where": null or "<where it plays>", "prompt": null or "<what the takes were made from>", "pick": null or <how many to keep>, "kept": null or [<takes kept earlier>], "takes": ["<new candidate files, relative>"]}]}, "ask": null or {"question": "<the one choice the user makes>", "why": null or "<why it is theirs, and what you do with the pick>", "options": [{"label": "<short name>", "detail": null or "<one line saying what it is>", "paths": null or ["<the image, GIF or video in your worktree that shows it>"], "recommended": null or true}]}, "hand_off": null or {"to": "<item id that waits on this one>", "paths": ["<files in your worktree, relative>"], "note": "<what they are and how to use them>"}}. Use attach to show the user pictures you made (the whole set a request names, not a sample). Use audition when the user is to hear or see takes and pick before you build on one: give outcome "question" and a summary of what is auditioned, and planestro resumes you with the picks. Use ask only with "done", when this hand-off asks the user to choose between 2 to 6 options you prepared and you finish from their pick: planestro attaches each option's files, shows the options as cards, holds the pull request for the pick and resumes you with it. A choice left in your summary is prose the user has to dig for. Use hand_off only when another backlog item needs files you made before your branch merges. Use hold only with "done", and only when the pull request must not merge yet because the plan or the request says it waits for something ("until TD-12 has merged"): planestro then keeps it out of the merge queue until the user releases it.`;
 
     let killed = false;
     this.lastError = undefined;
@@ -187,7 +198,7 @@ export class LiveCodexPort implements AgentPort {
       // Refused (a missing take, a bad shape): the turn cannot try again, so it stops with the reason, not a question nobody can answer.
       if (final.outcome !== 'done') { const blocked = `the audition was refused: ${answer}`; if ((await o.tools.report_blocked(blocked, final.parts ?? undefined)).startsWith('Recorded')) result.blocked = blocked; return result; }
     }
-    if (final.outcome === 'done') { const answer = await o.tools.report_done(final.summary, final.parts ?? undefined, final.hold ?? undefined); if (!answer.startsWith('Rejected')) result.done = final.summary; }
+    if (final.outcome === 'done') { const answer = await o.tools.report_done(final.summary, final.parts ?? undefined, final.hold ?? undefined, undefined, undefined, undefined, final.ask); if (final.ask) o.onOutput(`ask: ${answer}`); if (!answer.startsWith('Rejected')) result.done = final.summary; }
     else if (final.outcome === 'blocked') {
       // Refused in words (a park, or a user message it has not read, #491): no block stands, and afterTurn sends what waits.
       const answer = await o.tools.report_blocked(final.summary, final.parts ?? undefined);
