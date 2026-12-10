@@ -21,14 +21,14 @@ export function promptReleaseHold(id: string): Promise<unknown> | undefined {
  * long file list, so the header names it. A held pull request is released from here (one click, no form); every other
  * wait is a jump to its panel (`data-wait`, #226), which stays where it is and explains itself.
  */
-export function WaitShortcut({ item }: { item: ItemView }) {
+export function WaitShortcut({ item, terse = false }: { item: ItemView; terse?: boolean }) {
   const kind = item.derived.needs_you ? waitKindOf(item.frontmatter) : undefined;
   if (!kind) return null;
   if (kind === 'hold') {
     const held = heldReasonOf(item.frontmatter);
     return <>
       <ActionButton className="primary wait-shortcut" title="Lets its pull request merge: it goes back through sync and CI first" working="Releasing…" onAct={() => promptReleaseHold(item.id)}>Release hold</ActionButton>
-      {held && <span className="small wait-reason"><b>Held:</b> {held}</span>}
+      {held && !terse && <span className="small wait-reason"><b>Held:</b> {held}</span>}
     </>;
   }
   const jump = () => { const el = waitTarget(document, `#${kind}`, true); if (el) land(el); };

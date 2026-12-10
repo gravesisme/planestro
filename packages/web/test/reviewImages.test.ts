@@ -35,13 +35,14 @@ describe('review images first (#355, #372)', () => {
     expect(showsReviewImages(itemOf({ status: 'IN_REVIEW', skip_merge: true, attachments: [ATTACHED[1]] }))).toBe(false); // no pictures
   });
 
-  it('a held item shows its pictures above the hold panel and the Attachments list, each opening in the zoom', () => {
+  it('a held item shows its pictures in the review brief at the top, above its settings and the Attachments list, each opening in the zoom', () => {
     const markup = page(itemOf({ status: 'IN_REVIEW', skip_merge: true, hold_reason: 'art review' }));
-    const gallery = markup.indexOf('id="images"');
-    expect(gallery).toBeGreaterThan(-1);
-    expect(gallery).toBeLessThan(markup.indexOf('id="hold"'));
-    expect(gallery).toBeLessThan(markup.indexOf('id="attachments"'));
-    expect(markup.slice(gallery, markup.indexOf('id="hold"'))).toMatch(/compare_4x\.jpg[\s\S]*old_1x\.png/);
+    const brief = markup.indexOf('id="hold"');
+    expect(brief).toBeGreaterThan(-1);
+    expect(markup).not.toContain('id="images"'); // the brief carries them: no second gallery below
+    expect(brief).toBeLessThan(markup.indexOf('id="hold-ci"'));
+    expect(brief).toBeLessThan(markup.indexOf('id="attachments"'));
+    expect(markup.slice(brief, markup.indexOf('id="hold-ci"'))).toMatch(/compare_4x\.jpg[\s\S]*old_1x\.png/);
     // the Attachments list opens a picture in the same zoom, not only a new tab
     expect(markup.slice(markup.indexOf('id="attachments"'))).toContain('<button type="button" class="checker" title="Click to zoom"><img src="/attachments/TP-1/old_1x.png"');
   });
@@ -75,8 +76,8 @@ describe('the latest hand-off, compare pairs and review flags (#355, #372)', () 
     // a hand-off whose pictures were removed falls back to them all
     expect(galleryImagesOf(itemOf({ review_handoff: { at: '2026-10-07T02:00:05Z', attached: ['attachments/TP-1/gone.png'] } })).latest).toBe(false);
     const markup = page(item);
-    const gallery = markup.slice(markup.indexOf('id="images"'), markup.indexOf('id="hold"'));
-    expect(gallery).toContain('Latest hand-off');
+    const gallery = markup.slice(markup.indexOf('id="hold"'), markup.indexOf('id="hold-ci"'));
+    expect(gallery).toContain('What it attached for you');
     expect(gallery).not.toContain('old_1x.png');
     expect(gallery).toContain('class="review-group"'); // the 4× before and after, side by side
   });
@@ -84,7 +85,7 @@ describe('the latest hand-off, compare pairs and review flags (#355, #372)', () 
   it('flagged pictures come first under "Needs a look", boxed by severity with the reason; a flag on no picture is listed by path', () => {
     const flags = [{ path: 'tmp/lamp_4x_after.png', cell: 'frame 3', reason: 'the flame floats', severity: 'problem' }, { path: 'art/lamp.png', reason: 'colour drift' }];
     const markup = page(itemOf({ status: 'IN_REVIEW', skip_merge: true, attachments: PAIRS, review_handoff: { at: '2026-10-07T02:00:05Z', attached: PAIRS.map((a) => a.path), flags } }));
-    const gallery = markup.slice(markup.indexOf('id="images"'), markup.indexOf('id="hold"'));
+    const gallery = markup.slice(markup.indexOf('id="hold"'), markup.indexOf('id="hold-ci"'));
     expect(gallery).toMatch(/· <!-- -->2<!-- --> flagged|· 2 flagged/);
     const look = gallery.indexOf('Needs a look');
     expect(look).toBeGreaterThan(-1);
@@ -95,7 +96,7 @@ describe('the latest hand-off, compare pairs and review flags (#355, #372)', () 
     expect(gallery).toMatch(/<b>frame 3: <\/b>the flame floats/);
     expect(gallery).toMatch(/<code>art\/lamp\.png<\/code>[\s\S]*colour drift/);
     // advisory: the hold and its release are as before
-    expect(markup).toContain('id="hold"');
+    expect(markup).toContain('id="hold-ci"');
   });
 
   it('flags alone (no pictures) still put the section at the top', () => {

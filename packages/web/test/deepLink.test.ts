@@ -64,11 +64,12 @@ describe('deep links that open straight to the decision (#226)', () => {
     expect(header).toContain(kind === 'hold' ? '>Release hold</button>' : `>Jump to: ${WAIT_LABEL[kind as WaitKind]}</button>`);
   });
 
-  it('a held pull request shows its reason beside Release hold, at the top, above the file list (#373)', () => {
+  it('a held pull request is released from the header, and its reason is the review brief\'s question right under it, above the file list (#373)', () => {
     const { markup } = page({ status: 'IN_REVIEW', skip_merge: true, hold_reason: 'for the designer to play it' });
-    const top = markup.indexOf('Release hold'); const panel = markup.indexOf('id="hold"');
-    expect(top).toBeGreaterThan(-1); expect(top).toBeLessThan(panel);
-    expect(markup.slice(top, panel)).toContain('<b>Held:</b> for the designer to play it');
+    const top = markup.indexOf('Release hold'); const brief = markup.indexOf('id="hold"');
+    expect(top).toBeGreaterThan(-1); expect(top).toBeLessThan(brief);
+    expect(markup.slice(top, brief)).not.toContain('<b>Held:</b>'); // said once, in full, by the brief
+    expect(markup.slice(brief, markup.indexOf('id="description"'))).toMatch(/<h2 class="review-brief-ask">for the designer to play it<\/h2>/);
   });
 
   it('nothing in the header when the item waits on nobody', () => {
