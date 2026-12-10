@@ -13,6 +13,7 @@ import { WaitingPanel } from './ResumeAfter.tsx';
 import { TakenOverPanel } from './TakeOver.tsx';
 import { AwaitingPanels } from './AwaitingPanels.tsx';
 import { DecisionCard } from './DecisionCard.tsx';
+import { ReviewBrief, hasReviewBrief } from './ReviewBrief.tsx';
 import { PartsStrip } from './PartsStrip.tsx';
 import { ChildrenTable, epicChildren } from './EpicChildren.tsx';
 import { ActivityList } from './ActivityList.tsx';
@@ -55,7 +56,9 @@ export function PreviewDrawer({ id, onClose }: { id: string; onClose: () => void
   })();
   const panels = <>
     <DecisionCard item={item} />
-    {fm.parts?.length ? <PartsStrip parts={fm.parts} compact /> : null}
+    {/* A held or review-waiting pull request says what it asks of you, with its pictures, before anything else. */}
+    <ReviewBrief item={item} compact />
+    {fm.parts?.length && !hasReviewBrief(item) ? <PartsStrip parts={fm.parts} compact /> : null}
     <TakenOverPanel item={item} />
     <BlockedPanel item={item} compact />
     <WaitingPanel item={item} />
@@ -69,7 +72,9 @@ export function PreviewDrawer({ id, onClose }: { id: string; onClose: () => void
   if (state && isActiveItem(item, state)) {
     // An active item opens on what is happening now (#314): the Now strip, where it is, the console and the newest
     // activity. The step the state calls for stays in the row and the rest go behind ⋯; the brief folds to the bottom.
-    const now = nowOf(item, state);
+    // The review brief below asks the hold's question in full: the strip says whose turn it is instead of repeating it.
+    const strip = nowOf(item, state);
+    const now = strip.tone === 'held' && d.needs_you && hasReviewBrief(item) ? { ...strip, tone: 'you' as const, text: `waiting on you: your review${fm.op_data?.pr_draft ? '' : ` · CI ${fm.ci_result ?? 'pending'}`}` } : strip;
     const extra = [fm.status !== 'PLAN_READY' && item.sections.Plan?.trim() && 'plan', item.sections.Notes?.trim() && 'notes'].filter(Boolean) as string[];
     body = <>
       <div className={`drawer-now tone-${now.tone}`} title={now.title}>
@@ -79,9 +84,10 @@ export function PreviewDrawer({ id, onClose }: { id: string; onClose: () => void
       <ol className="phase-track" aria-label="Lifecycle">
         {phaseTrack(fm).map((p) => <li key={p.label} className={p.state} aria-current={p.state === 'current' ? 'step' : undefined}>{p.state === 'done' && <span aria-hidden>✓ </span>}{p.label}{p.spent && <span className="spent"> {p.spent}</span>}</li>)}
       </ol>
-      {fm.awaiting === 'review' ? <><Facts item={item} state={state} /><ReviewPanel item={item} compact /></> : <QuickActions item={item} overflow lead={<Facts item={item} state={state} />} />}
+      {fm.awaiting === 'review' ? <Facts item={item} state={state} /> : <QuickActions item={item} overflow lead={<Facts item={item} state={state} />} />}
       {['QUEUED', 'PLAN_IN_PROGRESS', 'PLAN_READY'].includes(fm.status) && autoApprove}
       {panels}
+      {fm.awaiting === 'review' && <ReviewPanel item={item} compact />}
       {plan}
       {consoleOf(10)}
       <h3 className="drawer-h">Latest activity</h3>

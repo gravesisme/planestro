@@ -638,3 +638,13 @@ input.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 .review-side.flagged.sev-problem, .review-card.flagged.sev-problem { border-color: var(--hot); background: color-mix(in srgb, var(--hot) 8%, var(--panel2)); } .review-side.flagged.sev-info, .review-card.flagged.sev-info { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--panel2)); }
 .flag-reasons { margin: 4px 0; padding-left: 18px; } .flag-reasons li.sev-problem::marker { color: var(--hot); } .flag-reasons li.sev-warn::marker { color: var(--warn); } .flag-reasons li.sev-info::marker { color: var(--accent); }
 .flag-count { color: var(--warn); } .needs-look { margin-bottom: 12px; } .needs-look h3 { margin: 0 0 6px; text-transform: none; letter-spacing: 0; }
+/* What a held or review-waiting pull request asks of you, first on the item page and in the quick view: the question, the hand-off, its pictures, the answer. */
+.review-brief { border: 1px solid var(--warn); background: #2b2413; border-radius: var(--radius); padding: 14px; margin: 0 0 12px; }
+.review-brief-ask { font-size: 18px; line-height: 1.35; margin: 4px 0 10px; text-transform: none; letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
+.review-brief-facts { margin: 0 0 10px; display: block; } .review-brief-facts dt { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 2px; } .review-brief-facts dt .muted { font-weight: 400; }
+.review-brief-facts dd { margin: 0; overflow-wrap: anywhere; } .review-brief-note { white-space: pre-wrap; border-left: 2px solid var(--line); padding-left: 10px; color: var(--muted); }
+.review-brief-h { font-size: 12px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; text-transform: none; letter-spacing: 0; }
+.review-brief .review-gallery .checker img { max-height: 420px; } .review-brief .parts-list { margin-top: 0; }
+.review-brief-answer { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); } .review-brief-answer textarea { min-height: 56px; font-family: inherit; font-size: 14px; }
+.review-brief.compact { margin: 8px 0; padding: 12px; } .review-brief.compact .review-brief-ask { font-size: 16px; }
+.review-brief.compact .review-gallery { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); } .review-brief.compact .review-gallery .checker img { max-height: 260px; }
