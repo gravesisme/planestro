@@ -56,7 +56,7 @@ export function ItemCard({ item, sortable = true, onSelect, selection }: {
             {connectionDropOf(fm) && <span className="tag hot" title={`The session lost its connection to planestro at ${connectionDropOf(fm)!.at.slice(0, 16).replace('T', ' ')}${connectionDropOf(fm)!.tool ? ` (on ${connectionDropOf(fm)!.tool})` : ''}: ${connectionDropOf(fm)!.error}`}>lost connection</span>}
             {fm.triage && <span className="tag triage" title={`It stopped (${fm.triage.reason}); the orchestrator fixes it or asks you one question`}>orchestrator triaging</span>}
             {fm.blocked && !fm.triage && !decisionOf(fm) && <span className="tag hot">BLOCKED{fm.blocked_reason ? `: ${fm.blocked_reason}` : ''}</span>}
-            {decisionOf(fm) ? <span className="tag hot">decision needed</span> : fm.awaiting && !(fm.triage && fm.awaiting === 'user') && <span className={`tag ${d.needs_you ? 'wait' : ''}`}>awaiting {fm.awaiting.replace(/_/g, ' ')}</span>}
+            {decisionOf(fm) ? <span className="tag wait">decision needed</span> : fm.awaiting && !(fm.triage && fm.awaiting === 'user') && <span className={`tag ${d.needs_you ? 'wait' : ''}`}>awaiting {fm.awaiting.replace(/_/g, ' ')}</span>}
             {fm.op && <span className="tag">{fm.op.replace(/_/g, ' ')}</span>}
             {agent?.kind === 'running' && <button type="button" className="tag running" aria-expanded={showOutput} title={agent.output ? `Last output: ${agent.output}` : 'An agent is working on this now'} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setShowOutput(!showOutput); }}><span className="pulse" aria-hidden />{agent.label}</button>}
             {agent?.kind === 'slot' && <span className="tag wait" title={agent.reason}>waiting for a slot</span>}
@@ -70,7 +70,8 @@ export function ItemCard({ item, sortable = true, onSelect, selection }: {
           </div>
           {agent?.kind === 'running' && showOutput && <div className="run-output small muted">{agent.output ?? 'No output yet.'}</div>}
   </>;
-  const cardClass = `card ${d.needs_you ? 'needs' : ''} ${fm.blocked && !fm.triage ? 'blocked' : ''} ${agent?.kind === 'running' ? 'running' : ''}`;
+  // Red is a stop nobody has turned into a question yet. Under a decision card the item waits on an answer: amber, as any wait.
+  const cardClass = `card ${d.needs_you ? 'needs' : ''} ${fm.blocked && !fm.triage && !decisionOf(fm) ? 'blocked' : ''} ${agent?.kind === 'running' ? 'running' : ''}`;
   // Selection cards have no navigation, drag/drop, or lifecycle context menu.
   if (selection) return <div className={`${cardClass} provider-select-card ${selection.checked ? 'selected' : ''}`}>{content}</div>;
   return (
