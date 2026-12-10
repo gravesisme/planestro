@@ -37,7 +37,7 @@ export const OPERATOR_READ_TOOLS = ['list_items', 'get_item', 'get_state', 'list
 /** Listed only with `operator_mcp.allow_writes` (#232); off, they are unknown tools. Files only: nothing starts work. */
 export const OPERATOR_WRITE_TOOLS = ['create_item', 'edit_item', 'attach_file', 'mark_note'] as const;
 /** Listed only with `operator_mcp.allow_actions` (#365); off, they are unknown tools. */
-export const OPERATOR_ACTION_TOOLS = ['unblock_item', 'send_message', 'answer_question', 'answer_question_card', 'answer_decision', 'answer_audition', 'decide_permission', 'sync_item', 'rerun_ci', 'file_note'] as const;
+export const OPERATOR_ACTION_TOOLS = ['unblock_item', 'send_message', 'answer_question', 'answer_question_card', 'answer_decision', 'answer_audition', 'answer_review_choice', 'decide_permission', 'sync_item', 'rerun_ci', 'file_note'] as const;
 /** Listed only with `operator_mcp.allow_decisions`: the board's decisions about an item's run, for a supervising session the user directs. */
 export const OPERATOR_DECISION_TOOLS = ['approve_plan', 'reject_plan', 'discard_item', 'close_as_done', 'set_hold', 'release_hold'] as const;
 /** Listed only with `operator_mcp.allow_submit`: submit an item, move it in or out of the Icebox or along its column, as the board does. */
@@ -48,11 +48,11 @@ export const OPERATOR_TOOLS = [...OPERATOR_READ_TOOLS, ...OPERATOR_WRITE_TOOLS, 
 /** Each opt-in, what it adds: named in the endpoint's instructions while it is off, so a session says which setting would offer a tool instead of going around the endpoint. */
 const OPT_INS = [
   ['allow_writes', 'create_item, edit_item, attach_file, mark_note'],
-  ['allow_actions', 'unblock_item, send_message, answer_question, answer_question_card, answer_decision, answer_audition, decide_permission, sync_item, rerun_ci, file_note'],
+  ['allow_actions', 'unblock_item, send_message, answer_question, answer_question_card, answer_decision, answer_audition, answer_review_choice, decide_permission, sync_item, rerun_ci, file_note'],
   ['allow_decisions', 'approve_plan, reject_plan, discard_item, close_as_done, set_hold, release_hold'],
   ['allow_submit', 'submit_item, move_item'],
   ['allow_models', "an item's planner and implementer, on create_item and edit_item"],
-  ['allow_card_actions', "a decision-card option that carries an action, on answer_decision, and an audition's picks, on answer_audition"],
+  ['allow_card_actions', "a decision-card option that carries an action, on answer_decision, an audition's picks, on answer_audition, and the pick on a review's choice cards, on answer_review_choice"],
 ] as const;
 
 /** Where the opt-ins are, said in every refusal that names one (#577): a session relays it to a user who is away from the board. */
@@ -60,6 +60,9 @@ const SETTINGS_PLACE = 'Settings → Project → "Your own MCP clients"';
 const MODELS_OFF = `setting an item's planner or implementer needs operator_mcp.allow_models; it is off (${SETTINGS_PLACE} → "May set an item's models"), so nothing was changed: the user sets it on the board, or turns that on`;
 
 const CARD_ACTIONS_SWITCH = `operator_mcp.allow_card_actions; it is off (${SETTINGS_PLACE} → "May take card actions and answer auditions")`;
+const CHOICE_OFF = `picking between a review's options is the user's own call: relaying it from here needs ${CARD_ACTIONS_SWITCH}, so nothing was picked: the user picks on the item's page, or turns that on; there is no other path from here`;
+/** The choice a held hand-off still asks of the user (#624), if one stands unpicked. */
+const openChoiceOf = (store: DataStore, itemId: string) => { const fm = store.getItem(itemId)?.file.frontmatter; const ask = fm?.status === 'IN_REVIEW' ? fm.review_handoff?.ask : undefined; return ask && !ask.picked ? ask : undefined; };
 const AUDITION_OFF = `picking an audition's takes is the user's own call: relaying it from here needs ${CARD_ACTIONS_SWITCH}, so nothing was picked: the user picks on the item's page, or turns that on; there is no other path from here`;
 
 /**
@@ -80,7 +83,7 @@ function cardActionRefusal(store: DataStore, label: string, action: DecisionActi
 function answerElsewhere(store: DataStore, tool: string, itemId: string, message: string): string {
   if (tool !== 'answer_question' && tool !== 'answer_decision') return message;
   const cards = store.listQuestions({ status: 'open', item: itemId }).map((q) => q.id);
-  return `${message}${store.getItem(itemId)?.file.frontmatter.awaiting === 'audition' ? '; it waits on an audition: answer_audition' : ''}${cards.length ? `; ${cards.join(', ')} ${cards.length === 1 ? 'is an open question card' : 'are open question cards'} about it: answer_question_card` : ''}`;
+  return `${message}${store.getItem(itemId)?.file.frontmatter.awaiting === 'audition' ? '; it waits on an audition: answer_audition' : ''}${openChoiceOf(store, itemId) ? '; its review asks the user to choose between options: answer_review_choice' : ''}${cards.length ? `; ${cards.join(', ')} ${cards.length === 1 ? 'is an open question card' : 'are open question cards'} about it: answer_question_card` : ''}`;
 }
 
 /** A model named for a role must be a row the project defines, and a planner one that can plan: the board's own check. */
@@ -546,6 +549,22 @@ function registerItemActions(server: McpServer, store: DataStore, engine: Acting
     if (!store.config.operator_mcp.allow_card_actions) throw new Error(AUDITION_OFF);
     await engine.respond(itemId, { kind: 'audition', picks });
     store.mutateItem(itemId, [{ activity: { actor: 'user', text: `audition picks relayed on the user's word: ${word.slice(0, 400)}` } }], 'user');
+  }));
+  server.registerTool('answer_review_choice', {
+    description: `Record the user's pick between the options a held review asks them to choose from (get_item shows them under review_handoff.ask: the question, each option's label, detail and pictures), as the item page's choice cards do. ${cardActions ? "Choosing is the user's own call: show them the options, relay only what they said, never a choice of your own. The pick goes to the item's session as a message, which builds on it and hands the result back; the pull request stays held (releasing it is release_hold, a separate decision)." : 'It needs operator_mcp.allow_card_actions, which is off.'}`,
+    inputSchema: {
+      id,
+      choice: z.string().trim().min(1).describe('The label of the option the user picked, exactly as the choice lists it'),
+      note: z.string().trim().max(2000).optional().describe("The user's own note for the worker with the pick, if they gave one"),
+      word: z.string().trim().min(1).describe('What the user said, for Activity, e.g. "go with dance B, a touch slower"'),
+    },
+    annotations: ACTS,
+  }, ({ id: itemId, choice, note, word }) => act('answer_review_choice', itemId, { choice, ...(note ? { note } : {}), word }, async () => {
+    // Read per call, like answer_audition: only the user picks (#624); the session relays.
+    if (!store.config.operator_mcp.allow_card_actions) throw new Error(CHOICE_OFF);
+    await engine.pickReviewChoice(itemId, choice, note);
+    store.mutateItem(itemId, [{ activity: { actor: 'user', text: `review choice relayed on the user's word: ${word.slice(0, 400)}` } }], 'user');
+    return 'the pick went to the session; the pull request stays held';
   }));
   server.registerTool('decide_permission', {
     description: `Decide the permission request an item's session parked on: deny it (with a reason the session reads)${store.config.operator_mcp.allow_permissions ? ', or allow it once' : '. Allowing needs operator_mcp.allow_permissions, which is off'}. Never adds an allow rule: that stays on the board.`,
