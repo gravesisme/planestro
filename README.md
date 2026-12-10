@@ -290,14 +290,15 @@ in:
   `answer_question_card` (the user's answer to a question card `Q-<n>`: posted
   in its thread, which wakes the orchestrator, or with `close` recorded as its
   resolution), `answer_decision` (an option's label and/or words),
-  `answer_audition` (the user's picks per role), `decide_permission` (deny; allow once only with
+  `answer_audition` (the user's picks per role), `answer_review_choice` (the user's pick
+  between the options a held review asks them to choose from), `decide_permission` (deny; allow once only with
   `operator_mcp.allow_permissions`, never an allow rule), `sync_item`,
   `rerun_ci` and `file_note` (a note filed as an issue in
   `feedback.issue_repo`). Each takes the engine path the board's button does,
   and its Activity line says `[operator]`, not `[user]`.
-  A card option that carries an action (file an item, submit one) and an
-  audition's picks are the user's own taps: `answer_decision` and
-  `answer_audition` take them only with `operator_mcp.allow_card_actions: true`
+  A card option that carries an action (file an item, submit one), an
+  audition's picks and the pick on a review's choice cards are the user's own taps: `answer_decision`,
+  `answer_audition` and `answer_review_choice` take them only with `operator_mcp.allow_card_actions: true`
   (its own opt-in, off by default), for a session relaying the user's word, which each requires in `word`.
   planestro then performs the card's action exactly as the tap would, with the
   tap's refusals. Off, the refusal says where the setting is.

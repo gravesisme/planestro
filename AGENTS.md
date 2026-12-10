@@ -171,7 +171,8 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   (#577, off by default, read per call, written by no tool): `answer_decision` picks an option that carries an action through
   `Triage.answerDecision` itself, only with the user's `word` (its own field, written to Activity and the journal, never part
   of the answer; `actionRefusal` at the tap; a discard or close also needs `allow_decisions`, a remote branch's deletion stays
-  on the board), and `answer_audition` relays the picks through `Engine.respond`. `answer_question_card` (with `allow_actions`)
+  on the board), and `answer_audition` relays the picks through `Engine.respond`; `answer_review_choice` (#628) relays the pick on a review's
+  choice cards through `Engine.pickReviewChoice`, with the user's `word`, and the hold stays. `answer_question_card` (with `allow_actions`)
   posts the user's answer in a `Q-<n>` thread as a `user` line that says it was relayed, waking `question_message`, or
   resolves it with `close`. `allow_models` lets `create_item` / `edit_item` set an item's planner and implementer.
 - **Undo last turn** (#234): each worker implement/fix turn is bracketed by checkpoints of its worktree, read through a
@@ -203,7 +204,7 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   pictures that show it, attached with the report), shown as choice cards. A held hand-off that reads as a choice with none filed
   (`unfiledChoiceOf`: code) is shown to the orchestrator once (`pr_opened`, `handoff_choice`), whose `ask_review_choice` files one
   from the item's attachments (`by: orchestrator`, no actions, never over the worker's own). A pick is the user's only
-  (`Engine.pickReviewChoice`, no tool makes it): delivered to the session as a message, then recorded (`ask.picked`); the hold stays.
+  (`Engine.pickReviewChoice`; no worker or orchestrator tool makes it): delivered to the session as a message, then recorded (`ask.picked`); the hold stays.
 - The advisory evaluator (#569, `evaluator`, off by default; an item's authoritative `evaluate` overrides it) reads an item
   in review's Description, Plan and `origin/<base>...<branch>` diff while CI is awaited and files `by: evaluator` flags
   (`path` optional) on `review_handoff`, kept across the worker's next report. Advisory only: nothing it writes is read by

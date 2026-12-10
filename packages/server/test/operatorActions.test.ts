@@ -321,6 +321,40 @@ describe('operator MCP: question cards, card actions and auditions (#577)', () =
     expect(actions(store, item.id)).toEqual([{ tool: 'answer_audition', picks, word: 'wind B, redo the sand softer' }]);
   });
 
+  it("answer_review_choice: refused with allow_card_actions off; on, the user's pick goes to the session as the choice cards' does, the hold stays (#628)", async () => {
+    const { store, engine } = await setup();
+    const item = store.createItem({ title: 'Dance', description: 'x' });
+    const ask = { question: 'Which dance?', at: '2026-12-10T09:00:00Z', options: [{ label: 'Dance A' }, { label: 'Dance B', detail: 'the side step' }] };
+    store.mutateItem(item.id, [{ set: { status: 'IN_REVIEW', worktree: '.claude/worktrees/dance', branch: 'tp/dance', pr: 7, session_id: 's1', skip_merge: true, hold_reason: 'your choice: Which dance?', hold_waits_on: 'person', review_handoff: { at: ask.at, attached: [], ask } } }], 'engine');
+    engine.pause(); // the message is saved as the session's next turn: the dry-run worker's next report would replace the hand-off at once
+    const c = await connect(store, engine);
+    // get_item shows the options; another answer says where this one goes
+    expect(text(await c.callTool({ name: 'get_item', arguments: { id: item.id } })).frontmatter.review_handoff.ask.options).toHaveLength(2);
+    expect(text(await c.callTool({ name: 'answer_decision', arguments: { id: item.id, choice: 'Dance B' } })).error).toMatch(/its review asks the user to choose between options: answer_review_choice/);
+    const args = { id: item.id, choice: 'Dance B', note: 'a touch slower', word: 'go with B, slower' };
+    const refused = await c.callTool({ name: 'answer_review_choice', arguments: args });
+    expect(refused.isError).toBe(true);
+    expect(text(refused).error).toMatch(/operator_mcp\.allow_card_actions; it is off .*so nothing was picked/);
+    expect(fmOf(store, item.id).review_handoff!.ask!.picked).toBeUndefined();
+    expect(actions(store, item.id)).toEqual([]);
+
+    store.updateConfig((d) => { d.setIn(['operator_mcp', 'allow_card_actions'], true); });
+    expect(text(await c.callTool({ name: 'answer_review_choice', arguments: { ...args, choice: 'Dance C' } })).error).toMatch(/no option "Dance C"/);
+    expect((await c.callTool({ name: 'answer_review_choice', arguments: { id: item.id, choice: 'Dance B' } })).isError).toBe(true); // the user's word is required
+    expect(fmOf(store, item.id).review_handoff!.ask!.picked).toBeUndefined();
+    const ok = await c.callTool({ name: 'answer_review_choice', arguments: args });
+    expect(ok.isError, JSON.stringify(ok)).toBeFalsy();
+    expect(fmOf(store, item.id).review_handoff!.ask!.picked).toMatchObject({ label: 'Dance B', note: 'a touch slower' });
+    expect(fmOf(store, item.id).skip_merge).toBe(true);
+    const activity = activityOf(store, item.id);
+    expect(activity).toMatch(/They picked: Dance B \(the side step\)\./);
+    expect(activity).toMatch(/\[operator\] picked "Dance B" for: Which dance\? \(a touch slower\)/);
+    expect(activity).toMatch(/\[operator\] review choice relayed on the user's word: go with B, slower/);
+    expect(activity).not.toMatch(/\[user\] picked/);
+    expect(actions(store, item.id)).toEqual([{ tool: 'answer_review_choice', choice: 'Dance B', note: 'a touch slower', word: 'go with B, slower' }]);
+    expect(text(await c.callTool({ name: 'answer_review_choice', arguments: args })).error).toMatch(/already picked "Dance B"/);
+  });
+
   it('the new opt-in is off by default, a Settings toggle beside the others, and no operator tool writes settings', async () => {
     const { store, engine } = await setup(true, true);
     expect(store.config.operator_mcp).toMatchObject({ allow_card_actions: false, allow_permissions: false });
