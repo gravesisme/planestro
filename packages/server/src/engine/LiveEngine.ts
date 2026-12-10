@@ -2,7 +2,7 @@ import { isOAuth, signInNeeded } from '../mcpOAuth.ts';
 import { closesLine } from './issueImport.ts';
 import { itemModelSwitchOps } from '../providerSwitch.ts';
 import { join, relative, isAbsolute, extname, basename, matchesGlob } from 'node:path';
-import { DEBUG_MARKER, debugMarkerRefusal, Audition, AuditionPicks, auditionPicksProblem, auditionPickLines, auditionNote, auditionComplete, resumeEstimate, resumeRates, chooseTurnPath, minRaiseUsd, MIN_TURN_USD, FRESH_FLOOR_USD, type ResumeEstimate, type SessionContext, type ItemFrontmatter, validateParts, partsSummary, serializeItemFile, modelCapabilities, getSection, idNumber, slugify, isoLocal, renderPrompt, findTransition, waitsFor, fallbackChain, unavailableEntry, validateBreakdown, findModel, epicFlagOf, epicShapeOf, holdShapeOf, heldReasonOf, decisionOf, holdWaitsOnPerson, kindConversionRefusal, type EpicFlag, type ProposedChild, type BreakdownChild, type DecisionInput, type Decision, type ServerEvent, type Status, type RateLimitSnapshot, demoteH1, loopGreen, loopLine, loopTallyProblem, testRunShape, TEST_RUN, type HostLoad, type ModelDef, resolveAccount, guardKey, localClock, unavailableView, DEFAULT_ACCOUNT, type Account } from '@planestro/shared';
+import { unfiledChoiceOf, DEBUG_MARKER, debugMarkerRefusal, Audition, AuditionPicks, auditionPicksProblem, auditionPickLines, auditionNote, auditionComplete, resumeEstimate, resumeRates, chooseTurnPath, minRaiseUsd, MIN_TURN_USD, FRESH_FLOOR_USD, type ResumeEstimate, type SessionContext, type ItemFrontmatter, validateParts, partsSummary, serializeItemFile, modelCapabilities, getSection, idNumber, slugify, isoLocal, renderPrompt, findTransition, waitsFor, fallbackChain, unavailableEntry, validateBreakdown, findModel, epicFlagOf, epicShapeOf, holdShapeOf, heldReasonOf, decisionOf, holdWaitsOnPerson, kindConversionRefusal, type EpicFlag, type ProposedChild, type BreakdownChild, type DecisionInput, type Decision, type ServerEvent, type Status, type RateLimitSnapshot, demoteH1, loopGreen, loopLine, loopTallyProblem, testRunShape, TEST_RUN, type HostLoad, type ModelDef, resolveAccount, guardKey, localClock, unavailableView, DEFAULT_ACCOUNT, type Account } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { Engine, SessionView } from './Engine.ts';
 import { matchesPathPattern, type Ports, type TurnPhase, type TurnResult, type TurnTools, type PermissionRequest, type CiQueue, type RunnerReport, type AccountCredentials } from './ports.ts';
@@ -1311,6 +1311,8 @@ export class LiveEngine implements Engine {
         { activity: { actor: 'app', text: `${moved ? `session updated the branch (${head.slice(0, 7)}); ${held ? heldText : 're-entering the merge pipeline'}` : 'session finished without changing the branch; re-checking'}${silent ? `. It ended without report_done or report_blocked${said ? `, saying: "${said}"` : ' and said nothing'}; the orchestrator reads its last message` : ''}` } },
       ], 'engine');
       if (silent) this.wakeOrchestrator('turn_ended_silent', id, this.silentTurnData(id, result, moved ? head : undefined));
+      // A held hand-off that reads as a choice with no options filed (#624): the orchestrator may file them as cards.
+      else if (held && result.done && unfiledChoiceOf(this.store.requireItem(id).file.frontmatter)) this.wakeOrchestrator('handoff_choice', id);
       this.heldPolledAt.delete(id);
       void this.tick();
     }
@@ -1670,7 +1672,7 @@ export class LiveEngine implements Engine {
       append_activity: async (text) => { s.mutateItem(id, [{ activity: { actor: 'worker', text } }], 'engine'); return 'Recorded.'; },
       report_progress: async (parts) => this.recordParts(id, parts) ?? 'Recorded.',
       report_iteration: async (passing, total, note) => this.recordIteration(id, passing, total, note),
-      report_done: async (summary, parts, hold, attach, review, flags) => {
+      report_done: async (summary, parts, hold, attach, review, flags, ask) => {
         // A loop item is done when it is green, and hands off with its review (#171); before anything is recorded.
         const loopRefusal = this.loopDoneRefusal(id, review);
         if (loopRefusal) return loopRefusal;
@@ -1681,25 +1683,29 @@ export class LiveEngine implements Engine {
         // A retry of a report that did land (#167): nothing is recorded twice, the loop's review included.
         const repeat = before.op_data?.done_summary === summary && (!hold || before.skip_merge);
         const bad = parts === undefined ? undefined : this.recordParts(id, parts);
-        const att = this.workerTools.attachFromWorktree(id, attach);
+        // A choice's options show the pictures they name (#624): attached with the rest, once.
+        const att = this.workerTools.attachFromWorktree(id, repeat || ask == null ? attach : [...new Set([...(attach ?? []), ...this.workerTools.askPathsToAttach(id, ask)])]);
         const filed = !repeat && this.fileLoopReview(id, review);
         const cur = s.requireItem(id).file.frontmatter;
         if (repeat) return `Already recorded by planestro${bad ? `, but ${bad}` : '.'}${att ? ` ${att}` : ''} End your turn now.`;
         const ops: ItemOp[] = [{ set: { op_data: { ...(cur.op_data ?? {}), done_summary: summary } } }, { activity: { actor: 'worker', text: `done: ${summary.slice(0, 300)}` } }];
         // The hand-off's pictures and flags (#372): what the page shows first, flagged pictures before the rest.
-        const handoff = this.workerTools.reviewHandoff(id, flags);
+        const handoff = this.workerTools.reviewHandoff(id, flags, ask);
         ops.push(...handoff.ops);
         // The worker that knows its pull request must wait says so (#97). Recorded here, with the done: the pull
         // request is opened from the item as persisted, and no drive path sees the item before this turn ends.
         const asked = typeof hold === 'string' && cur.kind !== 'epic' && (cur.status === 'IN_PROGRESS' || cur.status === 'IN_REVIEW') && !cur.skip_merge ? hold.trim() : '';
         // A loop's hand-off is held for the user's review of what it did, unless the worker named its own hold (#171).
         const loopHold = !asked && filed && cur.status === 'IN_PROGRESS' && !cur.skip_merge && !cur.op_data?.hold_waived ? `loop review: ${cur.loop_state!.passing}/${cur.loop_state!.total} checks green after ${cur.loop_state!.iteration} iteration${cur.loop_state!.iteration === 1 ? '' : 's'}; read the review on the item before releasing it` : '';
-        const held = (asked !== '' || loopHold !== '') && !cur.op_data?.hold_waived;
-        if (held) ops.push(...this.holdOps(asked || loopHold, asked ? 'worker' : 'app'));
+        // A choice put to the user holds the pull request for their pick (#624): the worker finishes from it, so nothing
+        // merges before it. It waits on a person, so only the user releases it.
+        const choiceHold = !asked && !loopHold && handoff.question && (cur.status === 'IN_PROGRESS' || cur.status === 'IN_REVIEW') && cur.kind !== 'epic' && !cur.skip_merge ? `your choice: ${handoff.question}` : '';
+        const held = (asked !== '' || loopHold !== '' || choiceHold !== '') && !cur.op_data?.hold_waived;
+        if (held) ops.push(...(choiceHold ? this.holdOps(choiceHold, 'worker', 'person') : this.holdOps(asked || loopHold, asked ? 'worker' : 'app')));
         // A hold the user released, or left out at approval, is not put back by a later turn.
         else if (asked) ops.push({ activity: { actor: 'app', text: `the worker asked for a hold (${asked.slice(0, 200)}); not held: you released this item's hold, or approved its plan without one` } });
         s.mutateItem(id, ops, 'engine', held ? { commit: `${id}: skip merge` } : {});
-        if (held) this.note('info', asked ? `${id}: its worker asked for the pull request to be held: ${asked.slice(0, 200)}` : `${id}: its loop is green; the pull request is held for your review`);
+        if (held) this.note('info', choiceHold ? `${id}: its worker asks you to choose; the pull request is held for your pick` : asked ? `${id}: its worker asked for the pull request to be held: ${asked.slice(0, 200)}` : `${id}: its loop is green; the pull request is held for your review`);
         // A hold that asks a person to look at pictures with none attached (#355): said to the worker, never refused.
         const unseen = held && asked && LOOK_AT_PICTURES.test(asked) && !handoff.attached ? ` The hold asks for a look at pictures, but this hand-off attached none: attach the whole set the hold names (\`attach\` on add_note, up to ${ATTACH_PER_CALL} a call), not a sample, before you end your turn.` : '';
         if (unseen) s.mutateItem(id, [{ activity: { actor: 'app', text: 'the hold asks for a look at pictures, but the hand-off attached none; the worker was told' } }], 'engine');
@@ -2592,6 +2598,25 @@ export class LiveEngine implements Engine {
     if (!note.trim()) throw new Error('say what should change');
     this.store.mutateItem(id, [{ unset: ['awaiting', 'awaiting_data'] }, { set: { op_data: { ...(fm.op_data ?? {}), review_nudged: false } } }, { activity: { actor: 'user', text: `review: changes requested: ${note.trim()}` } }], 'user', { commit: `${id}: request review changes` });
     this.runJob(id, () => this.runTurnFor(id, 'fix', `The user reviewed what you delivered and asks for changes:\n\n${note.trim()}\n\nRevise it in your worktree, commit on your branch, leave the tree clean, and finish as before. It will come back to the user for another look.`, [], [], { fresh: 'auto', note: 'your review' }));
+  }
+
+  /**
+   * The user's pick among the options a hand-off asked them to choose from (#624). The pick is theirs alone (no tool makes
+   * it) and is only ever an answer: it goes to the worker's session as its next message, through the same door as any
+   * message, and the hold stays. The message is delivered first, so a pick that cannot reach the session records nothing.
+   */
+  async pickReviewChoice(id: string, label: string, note?: string): Promise<void> {
+    const fm = this.store.requireItem(id).file.frontmatter;
+    const ask = fm.review_handoff?.ask;
+    if (fm.status !== 'IN_REVIEW' || !ask) throw new Error(`${id} asks no choice of you`);
+    if (ask.picked) throw new Error(`${id}: you already picked "${ask.picked.label}"`);
+    const option = ask.options.find((o) => o.label === label);
+    if (!option) throw new Error(`${id} has no option "${label}"`);
+    const said = note?.trim();
+    await this.deliverMessage(id, `You asked the user to choose: "${ask.question}"\n\nThey picked: ${option.label}${option.detail ? ` (${option.detail})` : ''}.${said ? `\n\nTheir note with it: ${said}` : ''}\n\nBuild on that pick, commit on your branch and report done as before; it comes back to them for another look.`);
+    const cur = this.store.requireItem(id).file.frontmatter;
+    // The hand-off the pick answered: a report that landed meanwhile has replaced it, and is not marked.
+    if (cur.review_handoff?.ask?.at === ask.at) this.store.mutateItem(id, [{ set: { review_handoff: { ...cur.review_handoff, ask: { ...cur.review_handoff.ask, picked: { label: option.label, at: this.now(), ...(said ? { note: said } : {}) } } } } }, { activity: { actor: 'user', text: `picked "${option.label}" for: ${ask.question}${said ? ` (${said})` : ''}` } }], 'user', { commit: `${id}: review choice picked` });
   }
 
   /**

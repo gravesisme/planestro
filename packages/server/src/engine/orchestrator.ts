@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 import YAML from 'yaml';
 import { z } from 'zod';
-import { modelCapabilities, clampTitle, NOTE_TITLE_MAX, runnerTurnSettings, type ModelDef, type Runner, getSection, planToolsMissing, mcpBudgetOf, mcpServersNamed, epicFlagOf, holdShapeOf, heldReasonOf, previewOf, type HoldFlag, partsSummary, serializeItemFile, serializeQuestionFile, parseThread, isoLocal, renormalize, laneOf, findModel, resolveTurnModel, fallbackChain, unavailableEntry, markUnavailable, unavailableUntil, type ServerEvent, parseActivity, usageTurnData, USAGE_TURN, resolveAccount, guardKey, unavailableKey, unavailableView, sameSessionStore, DEFAULT_ACCOUNT, fenceExternal, outsideTitle } from '@planestro/shared';
+import { unfiledChoiceOf, modelCapabilities, clampTitle, NOTE_TITLE_MAX, runnerTurnSettings, type ModelDef, type Runner, getSection, planToolsMissing, mcpBudgetOf, mcpServersNamed, epicFlagOf, holdShapeOf, heldReasonOf, previewOf, type HoldFlag, partsSummary, serializeItemFile, serializeQuestionFile, parseThread, isoLocal, renormalize, laneOf, findModel, resolveTurnModel, fallbackChain, unavailableEntry, markUnavailable, unavailableUntil, type ServerEvent, parseActivity, usageTurnData, USAGE_TURN, resolveAccount, guardKey, unavailableKey, unavailableView, sameSessionStore, DEFAULT_ACCOUNT, fenceExternal, outsideTitle } from '@planestro/shared';
 import { parkHint, permissionGrantRefusal } from './parks.ts';
+import { fileOrchestratorAsk } from './workerTools.ts';
 import { precedents, rulingsFromJournal, worktreeFinder, worstOf } from './allowSuggest.ts';
 import { hostNote, keptPathsNote, longRunNote } from './hostNote.ts';
 import { heavyRouteNote, type HeavyVerdict } from './heavyRuns.ts';
@@ -91,7 +92,7 @@ const HANDS_OFF = new Set([
   'skip_merge', 'unskip_merge', 'message_session', 'submit_item', 'mark_blocked', 'approve_plan', 'amend_plan', 'request_plan_changes',
   'hand_plan_to_user', 'decide_permission', 'hand_off_files', 'unblock_item', 'answer_question', 'set_item_fields', 'recreate_worktree',
   'retry_op', 'retry_at_reset', 'ask_user_decision', 'withdraw_decision', 'finish_from_worktree', 'resume_after', 'set_merge_order', 'set_queue_order',
-  'sync_with_base', 'convert_item', 'resolve_epic_conflict', 'commit_paths', 'rerun_ci', 'return_to_backlog',
+  'sync_with_base', 'convert_item', 'resolve_epic_conflict', 'commit_paths', 'rerun_ci', 'return_to_backlog', 'ask_review_choice',
 ]);
 
 export interface OrchestratorHooks {
@@ -565,6 +566,13 @@ export class Orchestrator {
           const stated = epic ? null : holdShapeOf(plan);
           if (stated) lines.push(this.holdPlanPolicy(fm.id, stated));
         }
+        // A held hand-off that reads as a choice with no options filed (#624): a fact code knows; the options are its reading.
+        const choice = e.type === 'pr_opened' || e.type === 'handoff_choice' ? unfiledChoiceOf(fm) : undefined;
+        if (choice) {
+          const shown = new Set(fm.review_handoff?.attached ?? []);
+          const pictures = fm.attachments.filter((a) => a.kind === 'managed' && shown.has(a.path)).map((a) => a.path);
+          lines.push(`A CHOICE WITH NO OPTIONS FILED (planestro's reading of the hand-off): this pull request is held for the user's review, and its hand-off reads as asking them to choose: "${choice}". The worker filed no options, so the user sees only prose. If it does ask them to choose between options the worker prepared, put them on the item with ask_review_choice: the question, and each option with a short label, one line of detail and the attachment that shows it alone. If the options are not clear from the summary, the parts and the pictures' names, do nothing: never invent one. If it asks no choice (a plain look-over), do nothing.${pictures.length ? `\nThe hand-off's pictures:\n${pictures.map((p) => `- ${p}`).join('\n')}` : ''}\nThe worker's summary, whole:\n${String(fm.op_data?.done_summary ?? '(none)').slice(0, 2000)}`);
+        }
         if (e.type === 'permission_request') lines.push(this.permissionPacket(fm));
         // A stall wake read late (#580): the queue held it while this orchestrator was busy or paused, and the item moved on.
         const over = e.type === 'review_stalled' ? this.hooks.reviewStallOver?.(fm.id) : undefined;
@@ -849,6 +857,7 @@ export class Orchestrator {
       { name: 'skip_merge', description: 'Hold an item\'s pull request out of the merge queue, with a reason: what it waits for. The reason is shown on the item. Its commits are still pushed and its CI is still read; it does not merge until the hold is released. Before the pull request exists, it is opened held.', schema: { ...idArg, reason: z.string() }, handler: async (a) => this.hooks.holdMerge(String(a.id), String(a.reason)) },
       { name: 'unskip_merge', description: 'Return a held item to the merge queue, once what its hold waits for has happened. Only a hold that waits on an agent (yours, a worker\'s, a scope check); a hold that waits on the user (their Approve and hold, a pull request into a review.hold_into branch, a loop\'s review) is refused: they release it on the item\'s page.', schema: idArg, handler: async (a) => { store.requireItem(String(a.id)); const result = await this.hooks.unskipMerge(String(a.id)); this.hooks.poke(); return result; } },
       { name: 'message_session', description: "Send guidance to an item's worker session. With nothing live on the item (no turn, no step, no saved turn) and no stop, the message starts the session's turn now: the way to move an item in review that is not blocked. Otherwise it is queued for the session's next turn. The answer says which, and what it waits behind.", schema: { ...idArg, text: z.string() }, handler: async (a) => { try { return (await this.hooks.message(String(a.id), String(a.text))) || 'queued for the session'; } catch (e) { return `refused: ${(e as Error).message}`; } } },
+      { name: 'ask_review_choice', description: "On a held pull request that waits for the user's review, when what they must do is choose between options and the worker left that choice in prose (its summary, its hold's reason) instead of filing it: put the choice to them as cards on the item. Give the question, and 2 to 6 options, each with a short label, one line of detail in the user's terms, and `paths`: the item's attachments that show that option (their paths as get_item lists them; leave it out if no picture shows one option alone). Mark at most one `recommended`, only when the worker said which it would take. The options carry no action: the user's pick goes to the worker's session as a message, and the hold stays. Refused when the worker already filed the choice, when a decision card is open, or when the item is not held for review. Do not invent options the worker did not prepare.", schema: { ...idArg, question: z.string(), why: z.string().optional(), options: z.array(z.object({ label: z.string(), detail: z.string().optional(), paths: z.array(z.string()).optional(), recommended: z.boolean().optional() })) }, handler: async (a) => fileOrchestratorAsk(store, String(a.id), { question: a.question, why: a.why, options: a.options }) },
       { name: 'annotate_item', description: "Append an orchestrator note to an item's activity log.", schema: { ...idArg, text: z.string() }, handler: async (a) => { store.mutateItem(String(a.id), [{ activity: { actor: 'orchestrator', text: String(a.text) } }], 'orchestrator'); return 'noted'; } },
       { name: 'submit_item', description: 'Submit a NOT_YET_SUBMITTED item. A worker item is queued for planning. An epic is never queued: its breakdown is planned, as the user\'s own action, so only in a wake where the user is talking to you (the chat, or a question\'s thread) and asked for it; in any other wake an epic is refused. An item imported from a GitHub issue is submitted the same way: only where the user is talking to you, since its text is not theirs. To offer it outside the chat, give a decision card option the action { tool: "submit_item", args: { id } } when an item is stopped, or ask with ask_user.', schema: idArg, handler: async (a) => {
         const id = String(a.id);

@@ -648,3 +648,14 @@ input.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 .review-brief-answer { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); } .review-brief-answer textarea { min-height: 56px; font-family: inherit; font-size: 14px; }
 .review-brief.compact { margin: 8px 0; padding: 12px; } .review-brief.compact .review-brief-ask { font-size: 16px; }
 .review-brief.compact .review-gallery { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); } .review-brief.compact .review-gallery .checker img { max-height: 260px; }
+/* A choice the hand-off asks of you (#624), on the review brief: each option a card with the picture that shows it. */
+.choice { background: #1d1a10; border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent); border-radius: var(--radius); padding: 12px; margin: 4px 0 12px; }
+.choice-question { font-size: 17px; line-height: 1.3; margin: 4px 0 6px; text-transform: none; letter-spacing: 0; color: var(--text); }
+.choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .choice-card { min-width: 0; } .choice-pic img { max-width: 100%; }
+.review-brief.compact .choice-grid { gap: 8px; } .review-brief.compact .choice-card { padding: 8px; }
+.choice-card { display: flex; flex-direction: column; gap: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; } .choice-card.recommended, .choice-row.recommended { border-color: var(--accent); background: #16283a; }
+.choice-card > button { margin-top: auto; min-height: 40px; } .choice-pics { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; } .choice-pic img { max-height: 220px; image-rendering: pixelated; }
+.choice-row { display: flex; gap: 10px; align-items: center; background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; } .choice-thumbs .choice-pic img { max-height: 72px; max-width: 110px; }
+.review-brief.compact .choice-pic img { max-height: 170px; }
+.choice-card.chosen, .choice-row.chosen { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; } .decision-badge.picked { background: var(--ok); }
+.choice-note { width: 100%; min-height: 40px; margin: 10px 0 6px; font-family: inherit; font-size: 14px; } video.choice-pic { max-width: 100%; max-height: 220px; border-radius: 6px; }
