@@ -155,6 +155,7 @@ export const api = {
   reviewImages: (id: string) => req<ReviewImage[]>('GET', `/api/items/${id}/images`),
   reviewDiff: (id: string, path: string) => req<ReviewDiff>('GET', `/api/items/${id}/diff?path=${encodeURIComponent(path)}`),
   requestReviewChanges: (id: string, note: string) => req<ItemView>('POST', `/api/items/${id}/review/changes`, { note }),
+  pickReviewChoice: (id: string, label: string, note?: string) => req<ItemView>('POST', `/api/items/${id}/review/pick`, { label, ...(note ? { note } : {}) }),
   releaseHold: (id: string, note?: string) => req<ItemView>('POST', `/api/items/${id}/hold/release`, { note }),
   approveBreakdown: (id: string, children: BreakdownChild[], queue: boolean) => req<{ created: string[]; item: ItemView }>('POST', `/api/items/${id}/breakdown/approve`, { children, queue }),
   addChildren: (id: string, children: BreakdownChild[], queue: boolean) => req<{ created: string[]; item: ItemView }>('POST', `/api/items/${id}/children`, { children, queue }),

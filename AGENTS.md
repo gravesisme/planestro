@@ -196,6 +196,13 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   pictures attached since the previous one (`attached`) and its advisory `flags` (`{path, cell?, reason, severity?}`,
   also added by `add_note`). The item page shows them first (flagged first, compare pairs grouped by name); flags never
   touch approval, holds or the merge. A picture may be `attachments.image_max_bytes` (`managedLimit`).
+- A held pull request says what it asks on the **review brief** (`reviewBriefOf`, the quick view and the item page): the hold's
+  reason, the user's last note, the worker's summary, the open parts, the hand-off's pictures. A hand-off that asks the user to
+  choose carries the choice (#624, `review_handoff.ask`): `report_done`'s `ask` (a question, 2 to 6 options, each with the worktree
+  pictures that show it, attached with the report), shown as choice cards. A held hand-off that reads as a choice with none filed
+  (`unfiledChoiceOf`: code) is shown to the orchestrator once (`pr_opened`, `handoff_choice`), whose `ask_review_choice` files one
+  from the item's attachments (`by: orchestrator`, no actions, never over the worker's own). A pick is the user's only
+  (`Engine.pickReviewChoice`, no tool makes it): delivered to the session as a message, then recorded (`ask.picked`); the hold stays.
 - The advisory evaluator (#569, `evaluator`, off by default; an item's authoritative `evaluate` overrides it) reads an item
   in review's Description, Plan and `origin/<base>...<branch>` diff while CI is awaited and files `by: evaluator` flags
   (`path` optional) on `review_handoff`, kept across the worker's next report. Advisory only: nothing it writes is read by

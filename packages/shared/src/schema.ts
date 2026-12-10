@@ -60,6 +60,38 @@ export const ReviewFlag = z.object({
 export type ReviewFlag = z.infer<typeof ReviewFlag>;
 /** What a worker may hand in (#372): a flag on a file, never one marked as someone else's. */
 export const WorkerReviewFlag = ReviewFlag.omit({ by: true }).required({ path: true });
+/**
+ * A choice a hand-off asks of the user (#624): a question and its options, each with the pictures that show it, shown
+ * on the review brief as choice cards. The worker files one with `report_done` (`ask`); the orchestrator may file one on
+ * a held item whose worker left the choice in prose (`by`), with no action on any option. A pick is the user's answer and
+ * goes to the worker's session as a message; it never releases a hold. Replaced by the next hand-off.
+ */
+export const ReviewAskOption = z.object({
+  label: z.string().trim().min(1).max(80),
+  detail: z.string().trim().max(400).optional(),
+  /** What shows it. Handed in as worktree-relative paths (the worker) or attachment paths (the orchestrator); persisted as the item's attachment paths. */
+  paths: z.array(z.string().min(1)).max(6).optional(),
+  /** The option whoever filed it would take. */
+  recommended: z.boolean().optional(),
+});
+/** What may be handed in: the question and its options, never who asked or what was picked. */
+export const ReviewAskInput = z.object({
+  question: z.string().trim().min(1).max(300),
+  why: z.string().trim().max(600).optional(),
+  options: z.array(ReviewAskOption).min(2).max(6),
+}).refine((a) => new Set(a.options.map((o) => o.label.toLowerCase())).size === a.options.length, { message: 'each option needs its own label' });
+export type ReviewAskInput = z.infer<typeof ReviewAskInput>;
+export const ReviewAsk = z.object({
+  question: z.string().min(1),
+  why: z.string().optional(),
+  options: z.array(ReviewAskOption).min(1),
+  /** Who filed it when it was not the worker. */
+  by: z.enum(['orchestrator']).optional(),
+  at: z.string(),
+  /** The user's pick, once made: the card then shows it and offers nothing. */
+  picked: z.object({ label: z.string(), at: z.string(), note: z.string().optional() }).optional(),
+});
+export type ReviewAsk = z.infer<typeof ReviewAsk>;
 /** How one evaluation stands (#569): begun, reported, given up on, or not possible. */
 export const EVALUATION_STATES = ['running', 'done', 'failed', 'skipped'] as const;
 
@@ -210,9 +242,9 @@ export const ItemFrontmatter = z.object({
   review_hold: z.boolean().optional(),
   /**
    * The worker's last hand-off (#372): when it reported done, the pictures attached since the one before (the page shows
-   * them first as "Latest hand-off") and its advisory flags, flagged pictures first. Replaced by the next report.
+   * them first as "Latest hand-off") and its advisory flags, flagged pictures first; and a choice it asks of the user (`ask`, #624). Replaced by the next report.
    */
-  review_handoff: z.object({ at: ts, attached: z.array(z.string()).default([]), flags: z.array(ReviewFlag).optional() }).passthrough().optional(),
+  review_handoff: z.object({ at: ts, attached: z.array(z.string()).default([]), flags: z.array(ReviewFlag).optional(), ask: ReviewAsk.optional() }).passthrough().optional(),
   /**
    * The advisory evaluator's memory for this item (#569): the diff it last looked at (`patch`: a fingerprint of the added and
    * removed lines against the base, so a rebase alone leaves it unchanged), the head it stood on, and how that look ended.

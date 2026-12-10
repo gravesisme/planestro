@@ -812,7 +812,7 @@ export class TurnRunner {
     try {
       const answer = box.tool === 'submit_plan' ? await tools.submit_plan(text)
         : box.tool === 'submit_breakdown' ? await tools.submit_breakdown(text, a.children)
-        : box.tool === 'report_done' ? await tools.report_done(text, a.parts, str(a.hold), list(a.attach), str(a.review), a.flags)
+        : box.tool === 'report_done' ? await tools.report_done(text, a.parts, str(a.hold), list(a.attach), str(a.review), a.flags, a.ask)
         : await tools.report_blocked(text, a.parts);
       if (answer.startsWith('Rejected')) { reject(answer); return; }
       if (box.tool === 'submit_plan' || box.tool === 'submit_breakdown') result.planSubmitted = text;

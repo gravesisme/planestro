@@ -1,7 +1,7 @@
 import { join, relative, isAbsolute } from 'node:path';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { z } from 'zod';
-import { managedLimit, WorkerReviewFlag, type ReviewFlag, Audition, auditionProblem, takePathProblem, auditionTakes, getSection, isoLocal, type Status } from '@planestro/shared';
+import { managedLimit, WorkerReviewFlag, ReviewAskInput, type ReviewAsk, type ItemFrontmatter, type ReviewFlag, Audition, auditionProblem, takePathProblem, auditionTakes, getSection, isoLocal, type Status } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { TurnPhase } from './ports.ts';
 import { AUDITION_PARKED } from './parks.ts';
@@ -36,14 +36,52 @@ const REVIEW_PICTURE = /\.(png|jpe?g|gif|webp)$/i;
 const MAX_REVIEW_FLAGS = 100;
 const flagLine = (flags: ReviewFlag[]) => flags.slice(0, 5).map((f) => `${f.path ?? '(no one file)'}${f.cell ? ` (${f.cell})` : ''}: ${f.reason}`).join('; ').slice(0, 400) + (flags.length > 5 ? ` (+${flags.length - 5} more)` : '');
 
+/** The name a worktree file is attached under: its path with the folders joined by dashes, as the store then cleans it. */
+const attachedAs = (worktreePath: string) => worktreePath.replace(/^\.\//, '').replace(/[\/\\]/g, '-').replace(/[^A-Za-z0-9._-]+/g, '-');
+/** An attachment's own name, without the store's `YYYYMMDD-HHMMSS-` (and `n-`) prefix. */
+const ownName = (path: string) => (path.split('/').pop() ?? path).replace(/^\d{8}-\d{6}-(?:\d+-)?/, '');
+/** The item's newest managed attachment that is this worktree file, or this attachment path itself. */
+export function attachmentFor(fm: Pick<ItemFrontmatter, 'attachments'>, path: string): string | undefined {
+  const managed = fm.attachments.filter((a) => a.kind === 'managed');
+  if (managed.some((a) => a.path === path)) return path;
+  const name = attachedAs(path);
+  return [...managed].reverse().find((a) => ownName(a.path) === name)?.path;
+}
+const askLine = (ask: Pick<ReviewAsk, 'question' | 'options'>) => `${ask.question} (${ask.options.map((o) => o.label).join(' | ')})`.slice(0, 400);
+
+/**
+ * The choice the orchestrator files on a held item whose worker left it in prose (#624): its options name pictures
+ * already on the item, carry no action, and never replace a choice the worker filed that still waits for a pick.
+ * Refused in words; nothing is thrown.
+ */
+export function fileOrchestratorAsk(store: DataStore, id: string, input: unknown): string {
+  const fm = store.requireItem(id).file.frontmatter;
+  if (fm.status !== 'IN_REVIEW' || !(fm.skip_merge || fm.awaiting === 'review')) return `refused: ${id} is not a held pull request waiting for the user's review`;
+  if ((fm.awaiting_data as Record<string, unknown> | undefined)?.decision) return `refused: ${id} already has a decision card open; the user answers that first`;
+  const standing = fm.review_handoff?.ask;
+  if (standing && !standing.by && !standing.picked) return `refused: ${id}'s worker already filed this choice for the user (${askLine(standing)})`;
+  const parsed = ReviewAskInput.safeParse(input);
+  if (!parsed.success) return `refused: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'ask'}: ${i.message}`).join('; ').slice(0, 400)}`;
+  const missing: string[] = [];
+  const options = parsed.data.options.map((o) => {
+    const paths = (o.paths ?? []).map((p) => { const a = attachmentFor(fm, p); if (!a) missing.push(p); return a; }).filter((a): a is string => !!a);
+    return { label: o.label, ...(o.detail ? { detail: o.detail } : {}), ...(paths.length ? { paths } : {}), ...(o.recommended ? { recommended: true } : {}) };
+  });
+  if (missing.length) return `refused: not attached to ${id}: ${missing.join(', ')}. Name pictures from its attachments (get_item lists them), or leave paths out`;
+  const ask: ReviewAsk = { question: parsed.data.question, ...(parsed.data.why ? { why: parsed.data.why } : {}), options, by: 'orchestrator', at: isoLocal() };
+  store.mutateItem(id, [{ set: { review_handoff: { ...(fm.review_handoff ?? { at: isoLocal(), attached: [] }), ask } } }, { activity: { actor: 'orchestrator', text: `asked you to choose: ${askLine(ask)}` } }], 'orchestrator', { commit: `${id}: review choice` });
+  return `filed: the user sees ${options.length} options on ${id}; their pick goes to its session as a message`;
+}
+
 export class WorkerTools {
   constructor(private readonly ctx: WorkerToolsContext) {}
 
   /**
    * A worker's hand-off for review (#372): the managed pictures attached since its previous hand-off (or since the item
-   * started), and its advisory flags. Flags that fail the schema are left out and said; nothing is refused for them.
+   * started), its advisory flags, and the choice it asks of the user (#624). Flags or a choice that fail the schema are
+   * left out and said; nothing is refused for them.
    */
-  reviewHandoff(id: string, flags: unknown): { ops: ItemOp[]; attached: number; said: string } {
+  reviewHandoff(id: string, flags: unknown, ask?: unknown): { ops: ItemOp[]; attached: number; said: string; question?: string } {
     const fm = this.ctx.store.requireItem(id).file.frontmatter;
     const since = fm.review_handoff?.at ?? fm.started_at ?? '';
     // isoLocal, as the attachments' added_at is: the store stamps them by the wall clock.
@@ -55,10 +93,37 @@ export class WorkerTools {
     const list = parsed?.success ? parsed.data : [];
     // The evaluator's findings (#569) are not the worker's to replace: they stand until it looks at a changed diff.
     const kept = (fm.review_handoff?.flags ?? []).filter((f) => f.by === 'evaluator');
-    const ops: ItemOp[] = [{ set: { review_handoff: { at, attached, ...(list.length || kept.length ? { flags: [...list, ...kept] } : {}) } } }];
+    // The choice it asks of the user (#624): each option's pictures are named by the attachment the user is shown. One
+    // that fails the schema is left out and said, as flags are; a picture not on the item is dropped from its option.
+    const asked = ask === undefined || ask === null ? undefined : ReviewAskInput.safeParse(ask);
+    const unshown: string[] = [];
+    const choice: ReviewAsk | undefined = asked?.success ? {
+      question: asked.data.question, ...(asked.data.why ? { why: asked.data.why } : {}), at,
+      options: asked.data.options.map((o) => {
+        const paths = (o.paths ?? []).map((p) => { const a = attachmentFor(fm, p); if (!a) unshown.push(p); return a; }).filter((a): a is string => !!a);
+        return { label: o.label, ...(o.detail ? { detail: o.detail } : {}), ...(paths.length ? { paths } : {}), ...(o.recommended ? { recommended: true } : {}) };
+      }),
+    } : undefined;
+    const ops: ItemOp[] = [{ set: { review_handoff: { at, attached, ...(list.length || kept.length ? { flags: [...list, ...kept] } : {}), ...(choice ? { ask: choice } : {}) } } }];
     if (list.length) ops.push({ activity: { actor: 'worker', text: `flagged for a look: ${flagLine(list)}` } });
-    const said = parsed && !parsed.success ? `Flags not recorded: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'flags'}: ${i.message}`).join('; ').slice(0, 300)}.` : list.length ? `Flagged ${list.length} for a look.` : '';
-    return { ops, attached: attached.length, said };
+    if (choice) ops.push({ activity: { actor: 'worker', text: `asked you to choose: ${askLine(choice)}` } });
+    const issues = (r: { error: z.ZodError }, what: string) => r.error.issues.map((i) => `${i.path.join('.') || what}: ${i.message}`).join('; ').slice(0, 300);
+    const said = [
+      parsed && !parsed.success ? `Flags not recorded: ${issues(parsed, 'flags')}.` : list.length ? `Flagged ${list.length} for a look.` : '',
+      asked && !asked.success ? `Choice not recorded: ${issues(asked, 'ask')}. The user sees no options: call report_done again with a valid \`ask\`.` : choice ? `The user is shown your ${choice.options.length} options to pick from; their pick comes back to you as a message.` : '',
+      unshown.length ? `Not shown with their option (not an image or video planestro could attach): ${unshown.join(', ')}.` : '',
+    ].filter(Boolean).join(' ');
+    return { ops, attached: attached.length, said, ...(choice ? { question: choice.question } : {}) };
+  }
+
+  /** The worktree files a choice's options name that are not on the item yet (#624): attached with the hand-off, so each option shows its picture. */
+  askPathsToAttach(id: string, ask: unknown): string[] {
+    const parsed = ReviewAskInput.safeParse(ask);
+    if (!parsed.success) return [];
+    const fm = this.ctx.store.requireItem(id).file.frontmatter;
+    const since = fm.review_handoff?.at ?? fm.started_at ?? '';
+    const fresh = { attachments: fm.attachments.filter((a) => a.added_at >= since) };
+    return [...new Set(parsed.data.options.flatMap((o) => o.paths ?? []))].filter((p) => !attachmentFor(fresh, p));
   }
 
   /** Flags a worker adds with a note (#372): joined to its hand-off's (one per path and cell, the newest reason kept). */

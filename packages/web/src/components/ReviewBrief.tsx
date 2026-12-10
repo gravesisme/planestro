@@ -5,6 +5,7 @@ import { reviewBriefOf } from '../reviewBrief.ts';
 import { ActionButton, ActionGroup } from './ActionButton.tsx';
 import { GalleryPictures, galleryImagesOf, reviewFlagsOf } from './ReviewImages.tsx';
 import { promptReleaseHold } from './WaitShortcut.tsx';
+import { ChoiceCards, askOf } from './ChoiceCards.tsx';
 
 const stamp = (at: string) => at.slice(5, 16).replace('T', ' ');
 /** Text longer than this is cut to its opening, with the rest one click away. */
@@ -42,6 +43,7 @@ export function ReviewBrief({ item, compact = false }: { item: ItemView; compact
     <div className={`review-brief${compact ? ' compact' : ''}`} id={hold ? 'hold' : 'handoff'} data-nav="Your review" data-wait={hold && brief.answerable && item.derived.needs_you ? true : undefined}>
       <div className="decision-kicker">{brief.revising ? 'Being revised' : 'Your review'} · {item.id}{brief.at ? ` · handed off ${stamp(brief.at)}` : ''}</div>
       <h2 className="review-brief-ask">{brief.asked ?? (hold ? 'Its pull request is held until you release it.' : 'It waits for your review before it merges.')}</h2>
+      <ChoiceCards item={item} compact={compact} answerable={brief.answerable} />
       {brief.revising && <p className="small muted">The worker is in a turn on it now; this is the hand-off it is revising, and it comes back to you when that turn ends.</p>}
       <dl className="review-brief-facts">
         {last && <><dt>What you last sent it <span className="muted">· {stamp(last.at)}{last.actor === 'operator' ? ' · relayed' : ''}</span></dt><dd className="review-brief-note"><Folded text={last.text} fold /></dd></>}
@@ -54,7 +56,7 @@ export function ReviewBrief({ item, compact = false }: { item: ItemView; compact
       </dl>
       {!brief.summary && !pictures && <p className="small muted">The worker left no summary and attached no pictures: read the files it changed{fm.pr ? ` (PR #${fm.pr})` : ''}.</p>}
       {pictures && <>
-        <h3 className="review-brief-h">{images.length ? `${latest ? 'What it attached for you' : 'Pictures on the item'} · ${images.length}` : 'Flagged for a look'} {images.length > 0 && flagCount > 0 && <span className="flag-count">· {flagCount} flagged </span>}<span className="small muted">{images.length ? '· click to zoom' : ''}</span></h3>
+        <h3 className="review-brief-h">{images.length ? `${askOf(item) ? 'Everything it attached' : latest ? 'What it attached for you' : 'Pictures on the item'} · ${images.length}` : 'Flagged for a look'} {images.length > 0 && flagCount > 0 && <span className="flag-count">· {flagCount} flagged </span>}<span className="small muted">{images.length ? '· click to zoom' : ''}</span></h3>
         <GalleryPictures item={item} />
       </>}
       {brief.answerable && hold && (
