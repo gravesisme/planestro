@@ -1,7 +1,7 @@
 import { ReleasePicker } from '../components/ReleasePicker.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { PRIORITIES, managedLimit, canPlan, findModel, modelCapabilities, connectionDropOf, decisionOf, DISCARD, planToolsMissing, mcpBudgetOffered, DOLLAR_HINT, epicFlagOf, heldReasonOf, holdShapeOf, kindConversionRefusal, previewOf, loopLine, loopGreen, type Status } from '@planestro/shared/view';
+import { codeHostUrl, PRIORITIES, managedLimit, canPlan, findModel, modelCapabilities, connectionDropOf, decisionOf, DISCARD, planToolsMissing, mcpBudgetOffered, DOLLAR_HINT, epicFlagOf, heldReasonOf, holdShapeOf, kindConversionRefusal, previewOf, loopLine, loopGreen, type Status } from '@planestro/shared/view';
 import { api, type ItemView } from '../api.ts';
 import { act, useStore } from '../store.ts';
 import { reloadText, useResumeEstimate } from '../resumeCost.ts';
@@ -189,7 +189,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
         </div>
         {fm.source?.github_issue && (() => { const n = fm.source.github_issue; const repo = state.config.code_repo.github; return (
           <div className="controls">
-            <span className="small">from issue {repo ? <a href={`https://github.com/${repo}/issues/${n}`} target="_blank" rel="noreferrer">#{n}</a> : `#${n}`}</span>
+            <span className="small">from issue {repo ? <a href={codeHostUrl.issue(repo, n)} target="_blank" rel="noreferrer">#{n}</a> : `#${n}`}</span>
             <label title={fm.pr ? `PR #${fm.pr} is already open: its description is not rewritten` : 'Its pull request says "Closes #N", so GitHub closes the issue when it merges into the default branch'}><input type="checkbox" checked={!!fm.source.closes} disabled={!!fm.pr} onChange={(e) => field({ source: { ...fm.source, closes: e.target.checked } })} /> close the issue when its PR merges</label>
           </div>
         ); })()}
@@ -309,7 +309,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
           <dt>base branch</dt><dd>{d.base_branch ?? <span className="tag hot">{d.base_branch_error}</span>}</dd>
           <dt>branch</dt><dd>{fm.branch ?? '—'}</dd>
           <dt>worktree</dt><dd>{fm.worktree ?? '—'}</dd>
-          <dt>PR</dt><dd>{fm.pr ? <a href={`https://github.com/${state.config.code_repo.github}/pull/${fm.pr}`} target="_blank" rel="noreferrer">#{fm.pr}</a> : '—'}</dd>
+          <dt>PR</dt><dd>{fm.pr ? (state.config.code_repo.github ? <a href={codeHostUrl.pr(state.config.code_repo.github, fm.pr)} target="_blank" rel="noreferrer">#{fm.pr}</a> : `#${fm.pr}`) : '—'}</dd>
           {preview && <><dt>preview</dt><dd><a href={preview.url} target="_blank" rel="noreferrer">{preview.url.replace(/^https?:\/\//, '')}</a></dd></>}
           <dt>session</dt><dd>{fm.session_id ?? '—'}{Object.entries(fm.agent_sessions ?? {}).map(([r, sid]) => <div key={r}>{r}: {sid.session_id}</div>)}</dd>
           <dt>CI</dt><dd>{fm.ci_result ?? '—'}{fm.ci_failed_count ? ` (${fm.ci_failed_count} red)` : ''}<CiBreakdownDetail fm={fm} /></dd>

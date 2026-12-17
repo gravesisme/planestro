@@ -1,9 +1,11 @@
+import { codeHostUrl } from './codeHost.ts';
+
 /**
  * planestro's own repository, named once: the Console's **Report to planestro** link, the data dir README and the docs
  * links the pages carry. The root package.json's `repository` / `homepage` / `bugs` name the same one (a test holds them).
  */
 export const PLANESTRO_REPO = 'gravesisme/planestro';
-export const PLANESTRO_REPO_URL = `https://github.com/${PLANESTRO_REPO}`;
+export const PLANESTRO_REPO_URL = codeHostUrl.repo(PLANESTRO_REPO);
 /** Longest new-issue link offered: GitHub and browsers refuse much past 8k, so the body gives way first. */
 export const REPORT_URL_MAX = 7500;
 export const REPORT_TRUNCATED = '…(truncated; the full note is in your Console)';

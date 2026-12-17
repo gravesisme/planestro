@@ -38,7 +38,8 @@ Evaluate every change against these; they are the architecture.
    code_repo, data_dir}`). Nothing in config, storage or prompts is specific
    to one repo; project rules come from that repo's own CLAUDE.md/AGENTS.md.
    What it works with is named once (`shared/src/codeHost.ts`: git, GitHub on github.com, GitHub Actions) and said by
-   `init` and `check --preflight` (`code_host`) before an item is spent finding out. A new code host or CI service
+   `init` and `check --preflight` (`code_host`) before an item is spent finding out. Its addresses are built there too
+   (`codeHostUrl`, `GITHUB_HOST`): no other source file spells the host, and a test greps for it. A new code host or CI service
    changes that list, the README's "What it works with", Getting started and planestro.com in the same change; a test
    holds the two pages to the list.
 6. **Dry-run and the big red lever.** `engine.mode: live | dry-run` (ports log

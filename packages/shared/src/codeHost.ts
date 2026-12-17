@@ -6,6 +6,8 @@
 export const VERSION_CONTROL = ['git'] as const;
 /** The hosts a project's code may live on. `cli` is the tool the live port drives; `ci` is what its runs are read from. */
 export const CODE_HOSTS = [{ id: 'github', name: 'GitHub', host: 'github.com', ci: 'GitHub Actions', cli: 'gh' }] as const;
+/** The one host today. Nothing else in the code spells it: a test greps for the literal. */
+export const GITHUB_HOST = CODE_HOSTS[0].host;
 /** Named so nobody has to find out by trying. */
 export const UNSUPPORTED_CODE_HOSTS = ['GitLab', 'Bitbucket', 'GitHub Enterprise Server'] as const;
 
@@ -35,6 +37,19 @@ export function remoteForDisplay(url: string): string {
 
 /** `owner/name` when the remote is a repository on github.com. */
 export function githubRepoOf(url: string): string | undefined {
-  if (remoteHost(url) !== 'github.com') return undefined;
+  if (remoteHost(url) !== GITHUB_HOST) return undefined;
   return /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1];
 }
+
+/**
+ * Addresses on the code host, built here and nowhere else: the pages, the server's prompts and the dry-run world link the
+ * same way, so a second host is one more branch in this file instead of a hunt through the UI. `repo` is `owner/name`.
+ */
+export const codeHostUrl = {
+  repo: (repo: string): string => `https://${GITHUB_HOST}/${repo}`,
+  pr: (repo: string, n: number): string => `https://${GITHUB_HOST}/${repo}/pull/${n}`,
+  /** The pull request's checks: where a CI chip goes when no run is known. */
+  prChecks: (repo: string, n: number): string => `https://${GITHUB_HOST}/${repo}/pull/${n}/checks`,
+  issue: (repo: string, n: number): string => `https://${GITHUB_HOST}/${repo}/issues/${n}`,
+  ciRun: (repo: string, runId: number): string => `https://${GITHUB_HOST}/${repo}/actions/runs/${runId}`,
+};
