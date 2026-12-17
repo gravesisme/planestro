@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { getSection, parseActivity, serializePromptFile, releaseCandidates, plannedFor, getQuestionSection, parseThread, TOOLCHAINS, nextRun, scheduleDescription, guardWindowReset, guardNeedsYou, guardSays, type Status, type LocalConfig, type McpOAuth } from '@planestro/shared';
 import { readUpdateStatus } from '../autoUpdate.ts';
 import { parkHint, permissionGrantRefusal } from '../engine/parks.ts';
+import { RULE_OFFERED, ruleOfferedIn } from '../engine/ruleOffer.ts';
 import type { DataStore, StoredItem, StoredPrompt, StoredRelease, StoredQuestion, StoredSchedule } from '../store/DataStore.ts';
 import type { Engine, SessionView } from '../engine/Engine.ts';
 import { lastConcurrencyChange, slotUsageOf } from '../concurrency.ts';
@@ -104,7 +105,13 @@ export function questionView(store: DataStore, q: StoredQuestion, pending: boole
     // Who closed it, from the thread's own line (DataStore.resolveQuestion): the chat says on the card what became of it.
     closed_by: fm.status === 'open' ? undefined : closedBy(thread),
     ...(full ? { details: getQuestionSection(q.file, 'Details'), thread } : {}),
+    // #622: a question that offers an allow rule says which, while it is open and the rule is not yet one: the page adds it in one tap.
+    ...(full && fm.status === 'open' ? offerRuleOf(store, fm.id) : {}),
   };
+}
+function offerRuleOf(store: DataStore, question: string): { offer_rule?: string } {
+  const rule = ruleOfferedIn(store.journal.read({ type: RULE_OFFERED }), question);
+  return rule && !store.permissionRules().allow.includes(rule) ? { offer_rule: rule } : {};
 }
 export type QuestionView = ReturnType<typeof questionView>;
 
