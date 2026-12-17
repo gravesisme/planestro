@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { Config, LocalConfig, AWAITING, blockHelp, SETTINGS, NOT_USER_FACING } from '@planestro/shared';
+import { Config, LocalConfig, AWAITING, blockHelp, SETTINGS, NOT_USER_FACING, VERSION_CONTROL, CODE_HOSTS, UNSUPPORTED_CODE_HOSTS } from '@planestro/shared';
 
 const ROOT = resolve(import.meta.dirname, '..', '..', '..');
 const doc = (name: string) => readFileSync(join(ROOT, 'docs', name), 'utf8');
@@ -46,6 +46,20 @@ describe('the manual cannot drift from the code', () => {
     expect([...reasons].filter((r) => !blockHelp(r))).toEqual([]); // the item page explains a block from the same list
     const concepts = doc('concepts.md');
     expect(AWAITING.filter((a) => a !== 'orchestrator' && !concepts.includes(`\`${a}\``))).toEqual([]);
+  });
+
+  it('the README and Getting started say what planestro works with, and what it does not, as the code lists it', () => {
+    const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+    const section = readme.slice(readme.indexOf('### What it works with'), readme.indexOf('Requirements:'));
+    expect(section.length).toBeGreaterThan(100);
+    for (const [name, page] of [['README', section], ['getting-started', doc('getting-started.md').split('```')[0]]] as const) {
+      const said = (word: string) => expect(page, `${name} does not name ${word}`).toContain(word);
+      VERSION_CONTROL.forEach(said);
+      for (const h of CODE_HOSTS) { said(h.name); said(h.host); said(h.ci); }
+      UNSUPPORTED_CODE_HOSTS.forEach(said);
+    }
+    // The table's "not supported" cell is exactly the list: a host that gains support leaves it there too.
+    expect(section).toContain(`| ${UNSUPPORTED_CODE_HOSTS.join(', ')} |`);
   });
 
   it('AGENTS.md is CLAUDE.md, byte for byte: Codex and Claude read the same rules', () => {

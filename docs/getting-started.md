@@ -4,7 +4,11 @@
 
 - Node 24, git (with a `user.name` and `user.email`). macOS is where planestro is used day to
   day, Linux runs its CI, Windows is untried.
-- For real work: the GitHub CLI (`gh`, authenticated) and the agent CLI for each runner your
+- For real work: your code in a repository on GitHub (github.com), with GitHub Actions for CI.
+  planestro opens and merges pull requests and reads CI there. Not supported: GitLab, Bitbucket,
+  GitHub Enterprise Server, or version control other than git. `init` says so when `origin` is on
+  another host, and the preflight below fails on it.
+- Also for real work: the GitHub CLI (`gh`, authenticated) and the agent CLI for each runner your
   models use: Claude Code (`claude`, logged in), the Codex CLI (`codex`, logged in), or both.
   `planestro check <data_dir> --preflight` lists what is missing, each with its repair. There is
   no planestro account and no API key: sessions run on the `claude` and `codex` logins already on

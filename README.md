@@ -4,7 +4,8 @@
 
 **Your backlog, shipped by agents — with you at the decision points.**
 Local-first planning and agent orchestration for a solo developer: a web app,
-an API, anything that lives in a git repository with CI. Write an item in
+an API, anything that lives in a git repository on GitHub with GitHub Actions
+for CI ([what it works with](#what-it-works-with)). Write an item in
 markdown; [Claude Code](https://claude.com/claude-code) or Codex plans it; Claude Code or
 the [Codex CLI](https://developers.openai.com/codex/cli) implements it; planestro
 does everything mechanical in between.
@@ -167,6 +168,21 @@ Pick the agent once: Claude by default, or add `--provider codex` to `init` and 
 implements and orchestrates, with no Claude installed
 ([Codex-only setup](docs/switching-providers.md#codex-only-setup)). Mixing both, item by item,
 is set up later in Settings → Models.
+
+### What it works with
+
+| | Supported | Not supported |
+|---|---|---|
+| Version control | git | anything else |
+| Code host | GitHub (github.com) | GitLab, Bitbucket, GitHub Enterprise Server |
+| CI | GitHub Actions; a local check command stands in when Actions cannot run (`ci.mode: github-or-local`) | other CI services |
+| Agents | Claude Code, the Codex CLI | other agent CLIs |
+
+Your code has to be a repository on github.com: planestro opens, reads and merges
+pull requests and reads CI runs there, through the GitHub CLI. Planning, the board
+and the sample need none of it, but a real item stops before its pull request
+anywhere else. `init` says so when your `origin` is on another host, and `check
+--preflight` fails on it.
 
 Requirements: Node 24, git (with a `user.name` and `user.email`), the GitHub CLI
 (`gh`, authenticated), and an agent CLI for each runner your models use: Claude
