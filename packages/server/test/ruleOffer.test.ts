@@ -21,7 +21,7 @@ describe('an allow rule offered once a kind of command keeps being allowed (#622
     expect(ruleOfferOf(renders(4), RULE, 'blender', [])).toBeUndefined();
     expect(ruleOfferOf(renders(9), RULE, 'blender', [` ${RULE} `])).toBeUndefined();
     // each of these names a file outside the worktree: the scoped rule would still have parked them
-    expect(ruleOfferOf(Array.from({ length: 6 }, (_, i) => ruling(`blender --background /Users/someone/renders/take${i}.blend`)), RULE, 'blender', [])).toBeUndefined();
+    expect(ruleOfferOf(Array.from({ length: 6 }, (_, i) => ruling(`blender --background ~/renders/take${i}.blend`)), RULE, 'blender', [])).toBeUndefined();
   });
 
   it('is never offered for a command that installs, removes or edits through the shell', () => {
