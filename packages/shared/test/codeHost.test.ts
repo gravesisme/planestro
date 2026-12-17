@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { remoteForDisplay, remoteHost, githubRepoOf, CODE_HOST_REQUIREMENT, CODE_HOSTS, UNSUPPORTED_CODE_HOSTS } from '../src/codeHost.ts';
+import { codeHostUrl, GITHUB_HOST, remoteForDisplay, remoteHost, githubRepoOf, CODE_HOST_REQUIREMENT, CODE_HOSTS, UNSUPPORTED_CODE_HOSTS } from '../src/codeHost.ts';
 
 describe('the code host, named once', () => {
   it('reads the host of a remote, never its credentials', () => {
@@ -31,5 +31,14 @@ describe('the code host, named once', () => {
   it('the one-line requirement names every supported host, its CI, and every host that is not', () => {
     for (const h of CODE_HOSTS) { expect(CODE_HOST_REQUIREMENT).toContain(h.host); expect(CODE_HOST_REQUIREMENT).toContain(h.ci); }
     for (const n of UNSUPPORTED_CODE_HOSTS) expect(CODE_HOST_REQUIREMENT).toContain(n);
+  });
+
+  it('builds every address on the host', () => {
+    expect(codeHostUrl.repo('acme/repo')).toBe('https://github.com/acme/repo');
+    expect(codeHostUrl.pr('acme/repo', 12)).toBe('https://github.com/acme/repo/pull/12');
+    expect(codeHostUrl.prChecks('acme/repo', 12)).toBe('https://github.com/acme/repo/pull/12/checks');
+    expect(codeHostUrl.issue('acme/repo', 7)).toBe('https://github.com/acme/repo/issues/7');
+    expect(codeHostUrl.ciRun('acme/repo', 99)).toBe('https://github.com/acme/repo/actions/runs/99');
+    expect(GITHUB_HOST).toBe('github.com');
   });
 });

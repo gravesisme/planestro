@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, copyFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join, resolve, relative, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { SCHEMA_VERSION, categoryColors, PLANESTRO_REPO_URL, CODE_HOST_REQUIREMENT, githubRepoOf, remoteHost } from '@planestro/shared';
+import { SCHEMA_VERSION, categoryColors, PLANESTRO_REPO_URL, CODE_HOST_REQUIREMENT, GITHUB_HOST, githubRepoOf, remoteHost } from '@planestro/shared';
 import { CONFIG_FILE, TOOL_VERSION, registerProject } from './config.ts';
 import { isoLocal } from '@planestro/shared';
 import { assertSafePlanningGit, ensurePlanningIgnores, safePlanningPaths, planningStagePaths } from './store/planningGitSafety.ts';
@@ -90,7 +90,7 @@ export function initDataDir(o: InitOptions): { created: string[] } {
   // Said now, not at the first pull request: a project elsewhere would plan and implement an item before it stopped.
   if (!github) {
     const host = origin && remoteHost(origin);
-    log(`${host ? `origin is on ${host}, not github.com` : origin ? 'origin is not a repository on github.com' : 'the code repository has no origin remote'}: ${CODE_HOST_REQUIREMENT}. Items will stop before their pull request until code_repo.github names the repository (pass --github owner/repo when origin reaches GitHub under another name)`);
+    log(`${host ? `origin is on ${host}, not ${GITHUB_HOST}` : origin ? `origin is not a repository on ${GITHUB_HOST}` : 'the code repository has no origin remote'}: ${CODE_HOST_REQUIREMENT}. Items will stop before their pull request until code_repo.github names the repository (pass --github owner/repo when origin reaches GitHub under another name)`);
   }
   const relRepo = relative(dataDir, codeRepo) || '.';
   const categories = o.categories?.length ? o.categories : DEFAULT_CATEGORIES;

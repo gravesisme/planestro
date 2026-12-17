@@ -17,7 +17,7 @@ import { ReviewBrief, hasReviewBrief } from './ReviewBrief.tsx';
 import { PartsStrip } from './PartsStrip.tsx';
 import { ChildrenTable, epicChildren } from './EpicChildren.tsx';
 import { ActivityList } from './ActivityList.tsx';
-import { decisionOf, findModel, modelCapabilities } from '@planestro/shared/view';
+import { codeHostUrl, decisionOf, findModel, modelCapabilities } from '@planestro/shared/view';
 import { isActiveItem, nowOf, phaseTrack } from '../drawerNow.ts';
 import { useFullItem } from '../fullItem.ts';
 import { CategoryTag } from './CategoryTag.tsx';
@@ -126,7 +126,7 @@ export function PreviewDrawer({ id, onClose }: { id: string; onClose: () => void
       <p className="small muted" style={{ margin: '4px 0' }}>
         <CategoryTag name={fm.category} />{fm.priority ? ` · ${fm.priority} priority` : ''}{(state?.releases?.length ?? 0) > 0 && <> · for <ReleasePicker value={fm.release} onChange={(release) => void act(() => api.patchItem(id, { fields: { release } }))} /></>} · {fm.planner}{fm.implementer !== fm.planner ? ` → ${fm.implementer}` : ''}
         {fm.branch ? <> · <code>{fm.branch}</code></> : null}
-        {fm.pr ? <> · <a href={`https://github.com/${state!.config.code_repo.github}/pull/${fm.pr}`} target="_blank" rel="noreferrer">PR #{fm.pr}</a>{fm.ci_result ? ` (CI ${fm.ci_result})` : ''}</> : null}
+        {fm.pr ? <> · <a href={prHref(state!.config.code_repo.github, fm.pr)} target="_blank" rel="noreferrer">PR #{fm.pr}</a>{fm.ci_result ? ` (CI ${fm.ci_result})` : ''}</> : null}
       </p>
       {autoApprove}
       {panels}
@@ -158,6 +158,9 @@ export function PreviewDrawer({ id, onClose }: { id: string; onClose: () => void
   );
 }
 
+/** The pull request's page, when the project names its repository (a link with no address goes nowhere, as before). */
+const prHref = (repo: string | undefined, n: number): string | undefined => (repo ? codeHostUrl.pr(repo, n) : undefined);
+
 const CI_CHIP: Record<string, [string, string]> = { pending: ['CI running', 'wait'], green: ['CI green', 'ok'], red: ['CI red', 'hot'], blocked: ['CI blocked', 'hot'], unknown: ['CI unknown', ''] };
 
 /** One line of facts (#314): the PR with a CI chip that links to its run (or its checks), the branch, and what it has used. */
@@ -165,7 +168,7 @@ function Facts({ item, state }: { item: ItemView; state: State }) {
   const fm = item.frontmatter;
   const repo = state.config.code_repo.github;
   const rerun = fm.op_data?.ci_rerun as { sha?: string; runId?: number } | undefined;
-  const runUrl = rerun?.runId && rerun.sha === fm.ci_head_sha ? `https://github.com/${repo}/actions/runs/${rerun.runId}` : `https://github.com/${repo}/pull/${fm.pr}/checks`;
+  const runUrl = !repo || !fm.pr ? undefined : rerun?.runId && rerun.sha === fm.ci_head_sha ? codeHostUrl.ciRun(repo, rerun.runId) : codeHostUrl.prChecks(repo, fm.pr);
   const def = findModel(state.config, ['PLAN_IN_PROGRESS', 'PLAN_READY'].includes(fm.status) ? fm.planner : fm.implementer);
   const turns = def && modelCapabilities(def).accounting === 'tokens';
   const used = turns
@@ -173,7 +176,7 @@ function Facts({ item, state }: { item: ItemView; state: State }) {
     : fm.cost_usd ? `$${fm.cost_usd.toFixed(2)} of $${fm.budget_usd ?? state.config.budget_usd_per_item}` : undefined;
   const chip = fm.ci_result ? CI_CHIP[fm.ci_result] : undefined;
   const parts: ReactNode[] = [
-    fm.pr && <span key="pr"><a href={`https://github.com/${repo}/pull/${fm.pr}`} target="_blank" rel="noreferrer">PR #{fm.pr}</a>{chip && <> <a className={`tag ${chip[1]}`} href={runUrl} target="_blank" rel="noreferrer">{chip[0]}</a></>}</span>,
+    fm.pr && <span key="pr"><a href={prHref(repo, fm.pr)} target="_blank" rel="noreferrer">PR #{fm.pr}</a>{chip && <> <a className={`tag ${chip[1]}`} href={runUrl} target="_blank" rel="noreferrer">{chip[0]}</a></>}</span>,
     fm.branch && <code key="branch">{fm.branch}</code>,
     used && <span key="used">{used}</span>,
   ].filter(Boolean);

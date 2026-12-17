@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
-import { LocalConfig } from '@planestro/shared';
+import { LocalConfig, githubRepoOf } from '@planestro/shared';
 import { atomicWrite } from './store/atomicWrite.ts';
 
 /**
@@ -61,11 +61,7 @@ export function pickUpdate(newer: { sha: string; ci: CiVerdict; schema?: number 
   return { wait: `no newer main commit has passed CI (newest ${newest.sha.slice(0, 7)} is ${newest.ci.state})` };
 }
 
-/** `git@github.com:owner/repo.git` or `https://github.com/owner/repo(.git)` → `owner/repo`. */
-export function githubRepoOf(url: string): string | undefined {
-  const m = /github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?\/?$/.exec(url.trim());
-  return m?.[1];
-}
+export { githubRepoOf };
 
 export function readUpdateSettings(dataDir: string): UpdateSettings {
   try {

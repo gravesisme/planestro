@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canPlan, findModel, unavailableEntry, type ModelDef, type ItemFrontmatter } from '@planestro/shared';
+import { codeHostUrl, canPlan, findModel, unavailableEntry, type ModelDef, type ItemFrontmatter } from '@planestro/shared';
 import type { DataStore, ItemOp } from './store/DataStore.ts';
 import type { Engine } from './engine/Engine.ts';
 import { applyConfigSettings } from './settingsWrite.ts';
@@ -52,7 +52,7 @@ export function previewSwitch(store: DataStore, engine: Engine, raw: unknown) {
       ? `; still waits for ${fm.awaiting === 'plan_approval' ? 'plan approval' : fm.awaiting === 'permission' ? 'a permission decision' : 'the pending decision'}` : '';
     return { id, title: fm.title, eligible: !refusal,
       summary: refusal ?? (unchanged ? `already uses ${m.label}; no changes needed` : `${futurePlan ? 'future planning will start' : keep ? 'planning continues' : 'continues'} on ${m.runner === 'codex' ? 'Codex' : 'Claude'} from a fresh brief; ${fm.pr ? `PR #${fm.pr}${fm.skip_merge ? ' and its hold are' : ' is'} kept; ` : ''}status, edits, approvals and conditions, dependencies and budgets are kept${keep ? '; existing worker model and transport are kept' : ''}${waiting}`),
-      ...(fm.pr && store.config.code_repo.github ? { pr: { number: fm.pr, url: `https://github.com/${store.config.code_repo.github}/pull/${fm.pr}` } } : {}) };
+      ...(fm.pr && store.config.code_repo.github ? { pr: { number: fm.pr, url: codeHostUrl.pr(store.config.code_repo.github, fm.pr) } } : {}) };
   });
   return { request: { ...req, model: m.id }, provider: m.runner, items, orchestrator: req.orchestrator ? 'Applies to the next wake. No restart required.' : undefined };
 }

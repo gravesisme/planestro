@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { CODE_HOST_REQUIREMENT, githubRepoOf, remoteHost, remoteForDisplay, type Config, type LocalConfig } from '@planestro/shared';
+import { CODE_HOST_REQUIREMENT, GITHUB_HOST, githubRepoOf, remoteHost, remoteForDisplay, type Config, type LocalConfig } from '@planestro/shared';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
 export interface PreflightCheck { id: string; label: string; status: CheckStatus; detail: string; repair?: string; network?: boolean }
@@ -101,17 +101,17 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
   if (!input.github) {
     const host = origin && remoteHost(origin);
     const repo = origin && githubRepoOf(origin);
-    add(repo ? { id: 'code_host', label: 'code host', status: 'fail', detail: `code_repo.github is not set, and origin is ${repo} on github.com: pull requests and CI are read through it`, repair: `set code_repo.github: ${repo} in planestro.yml (Settings → Project)` }
-      : { id: 'code_host', label: 'code host', status: 'fail', detail: `${host ? `origin is on ${host}, not github.com` : 'code_repo.github is not set'}: ${CODE_HOST_REQUIREMENT}`,
-        repair: `host the repository on github.com and set code_repo.github to its owner/repo (also when origin reaches GitHub under another name, such as an ssh alias)` });
+    add(repo ? { id: 'code_host', label: 'code host', status: 'fail', detail: `code_repo.github is not set, and origin is ${repo} on ${GITHUB_HOST}: pull requests and CI are read through it`, repair: `set code_repo.github: ${repo} in planestro.yml (Settings → Project)` }
+      : { id: 'code_host', label: 'code host', status: 'fail', detail: `${host ? `origin is on ${host}, not ${GITHUB_HOST}` : 'code_repo.github is not set'}: ${CODE_HOST_REQUIREMENT}`,
+        repair: `host the repository on ${GITHUB_HOST} and set code_repo.github to its owner/repo (also when origin reaches GitHub under another name, such as an ssh alias)` });
   } else {
     const gh = await run('gh', ['--version']);
     if (gh.code !== 0) add({ id: 'gh', label: 'GitHub CLI', status: 'fail', detail: 'gh is not on PATH: pull requests and CI are read through it', repair: 'install the GitHub CLI (https://cli.github.com) and run gh auth login' });
     else if (input.offline) add({ id: 'gh', label: 'GitHub CLI', status: 'skip', detail: 'sign-in not checked (--offline)', network: true });
     else {
-      const auth = await run('gh', ['auth', 'status', '--hostname', 'github.com']);
-      add(auth.code === 0 ? { id: 'gh', label: 'GitHub CLI', status: 'ok', detail: `signed in to github.com (${input.github})`, network: true }
-        : { id: 'gh', label: 'GitHub CLI', status: 'fail', detail: `gh is not signed in to github.com: ${firstLine(auth.stderr || auth.stdout)}`, repair: 'gh auth login', network: true });
+      const auth = await run('gh', ['auth', 'status', '--hostname', GITHUB_HOST]);
+      add(auth.code === 0 ? { id: 'gh', label: 'GitHub CLI', status: 'ok', detail: `signed in to ${GITHUB_HOST} (${input.github})`, network: true }
+        : { id: 'gh', label: 'GitHub CLI', status: 'fail', detail: `gh is not signed in to ${GITHUB_HOST}: ${firstLine(auth.stderr || auth.stdout)}`, repair: 'gh auth login', network: true });
     }
   }
 

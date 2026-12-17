@@ -62,6 +62,17 @@ describe('the manual cannot drift from the code', () => {
     expect(section).toContain(`| ${UNSUPPORTED_CODE_HOSTS.join(', ')} |`);
   });
 
+  it('no source file spells the code host: its name and its addresses come from codeHost.ts (a second host is one file)', () => {
+    const files: string[] = [];
+    const walk = (dir: string) => { for (const f of readdirSync(dir)) { const p = join(dir, f); if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(f)) files.push(p); } };
+    for (const pkg of ['shared', 'server', 'web']) walk(join(ROOT, 'packages', pkg, 'src'));
+    expect(files.length).toBeGreaterThan(100);
+    // cli.github.com is where the GitHub CLI is downloaded from, named in a repair.
+    const spelled = files.filter((f) => !f.endsWith(join('shared', 'src', 'codeHost.ts')))
+      .flatMap((f) => readFileSync(f, 'utf8').split('\n').map((line, i) => (/(?<!cli\.)github\.com/.test(line) ? `${f.slice(ROOT.length + 1)}:${i + 1}` : '')).filter(Boolean));
+    expect(spelled).toEqual([]);
+  });
+
   it('AGENTS.md is CLAUDE.md, byte for byte: Codex and Claude read the same rules', () => {
     expect(readFileSync(join(ROOT, 'AGENTS.md')).equals(readFileSync(join(ROOT, 'CLAUDE.md')))).toBe(true);
   });
