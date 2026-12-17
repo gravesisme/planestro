@@ -7,7 +7,9 @@ import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { Engine, SessionView } from './Engine.ts';
 import { matchesPathPattern, type Ports, type TurnPhase, type TurnResult, type TurnTools, type PermissionRequest, type CiQueue, type RunnerReport, type AccountCredentials } from './ports.ts';
 import { makePolicy, ruleFor } from './policy.ts';
-import { answeredCommand, commandShape, rulingText, parkedRefusal, permissionGrantRefusal } from './parks.ts';
+import { answeredCommand, commandShape, rulingText, parkedRefusal, permissionGrantRefusal, suggestedRule } from './parks.ts';
+import { rulingsFromJournal, worktreeFinder } from './allowSuggest.ts';
+import { RULE_OFFERED, offeredRules, ruleOfferOf, ruleOfferQuestion } from './ruleOffer.ts';
 import { commandGrant, commandForms } from './sessions/nativeApproval.ts';
 import { workerCommandEnv } from './sessions/commandEnv.ts';
 import { redactSecretEnv } from './secretEnv.ts';
@@ -1052,6 +1054,7 @@ export class LiveEngine implements Engine {
       if (decision === 'always' && !this.store.config.permissions.allow.includes(rule)) this.store.updateConfig((doc) => { doc.setIn(['permissions', 'allow'], [...this.store.config.permissions.allow, rule]); }, `config: always allow ${rule.slice(0, 60)}`);
       this.store.mutateItem(id, ops, by, { commit: `${id}: permission ${decision}${by === 'orchestrator' ? ' (orchestrator)' : ''}` });
       this.recordAnswer(id, fm, by, decision, { tool: req.tool, ...(req.tool === 'Bash' || native ? answeredCommand(String(req.input.command ?? '')) : {}), ...(payload.reason ? { reason: String(payload.reason).slice(0, 1000) } : {}) });   // after: those ops write op_data from the snapshot, which would drop the resume tag
+      if (by === 'orchestrator' && decision === 'allow' && req.tool === 'Bash' && !native) this.offerRule(id, fm);
       const msg = `${this.resumeNote(id, 'a permission decision')}\n\n${rulingText(req, decision, who, payload.reason ? String(payload.reason) : undefined)}`;
       // A chained/heredoc command can't be expressed as a matchable allow rule (the SDK's
       // matcher and segment matching both refuse it), so an approval is also carried into the
@@ -1073,6 +1076,31 @@ export class LiveEngine implements Engine {
     const shape = kind === 'permission' ? parked ?? commandShape(what) : undefined;
     this.store.journal.append({ type: 'permission.parked', item: id, actor: 'engine', data: { park, kind, what: what.slice(0, 300), ...(shape ? { shape } : {}), asked } });
     return park;
+  }
+
+  /**
+   * The orchestrator allowed a Bash request once more (#622): when the rule for that kind of command would have saved
+   * `RULE_OFFER_AFTER` parks and nothing of its kind was ever denied (`ruleOfferOf`), the user is asked once, in a
+   * question, whether to add it. Nothing is applied, and nothing here stops the answer: a failure is logged.
+   */
+  private offerRule(id: string, fm: ItemFrontmatter): void {
+    try {
+      const park = fm.awaiting_data?.park;
+      const shape = typeof park === 'string' ? this.store.journal.read({ item: id, type: 'permission.parked' }).find((e) => e.data?.park === park)?.data?.shape : undefined;
+      const rule = suggestedRule(typeof shape === 'string' ? shape : undefined);
+      if (!rule || typeof shape !== 'string') return;
+      const allow = this.store.permissionRules().allow;
+      const offered = offeredRules(this.store.journal.read({ type: RULE_OFFERED }));
+      // An offer whose rule the user has since added by hand is answered.
+      for (const [r, q] of offered) if (q && allow.includes(r) && this.store.getQuestion(q)?.file.frontmatter.status === 'open') this.store.resolveQuestion(q, 'resolved', `${r} is an allow rule now`, 'engine');
+      if (offered.has(rule)) return;
+      const recorded = (item: string) => { const w = this.store.getItem(item)?.file.frontmatter.worktree; return typeof w === 'string' ? w : undefined; };
+      const find = worktreeFinder(this.store.worktreesRoot(), this.store.codeRepoPath(), recorded);
+      const offer = ruleOfferOf(rulingsFromJournal(this.store.journal.read({ type: 'permission.answered' }), find), rule, shape, allow);
+      if (!offer) return;
+      const q = this.store.askQuestion(ruleOfferQuestion(offer), 'engine');
+      this.store.journal.append({ type: RULE_OFFERED, actor: 'engine', data: { rule, shape, question: q.id, approvals: offer.approvals, items: offer.items } });
+    } catch (e) { this.opts.log?.('warn', `allow rule offer skipped: ${(e as Error).message}`); }
   }
 
   /** A park is answered (#108): who, how, after how long; the turn it resumes is tagged with it (runTurnFor). */

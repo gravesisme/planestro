@@ -1,4 +1,5 @@
 import { parkSummary } from '../engine/parks.ts';
+import { RULE_OFFERED, ruleOfferedIn } from '../engine/ruleOffer.ts';
 import { suggestForStore } from '../engine/allowSuggest.ts';
 import { notesWithLinks, fileNote, markNotes, notesSeen, markNotesSeen, maintainsPlanestro } from '../engine/feedback.ts';
 import { auditHistory } from '../engine/efficiencyAudit.ts';
@@ -604,6 +605,19 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
       const cur = store.requireQuestion(c.req.param('id'));
       if (cur.file.frontmatter.status !== 'open') throw new Error(`${cur.id} is already ${cur.file.frontmatter.status}`);
       const q = store.resolveQuestion(cur.id, status, resolution?.trim() || (status === 'resolved' ? 'marked answered' : 'dismissed'), 'user');
+      return c.json(questionView(store, q, pending(q.id)));
+    } catch (e) { return fail(c, e); }
+  });
+  // #622: the rule a question offers, added as the user's own Settings write (from this machine, as any rule that runs commands), and the question answered.
+  api.post('/questions/:id/add-rule', (c) => {
+    const refused = remoteRunRefusal(c, 'permissions.allow'); if (refused) return refused;
+    try {
+      const cur = store.requireQuestion(c.req.param('id'));
+      if (cur.file.frontmatter.status !== 'open') throw new Error(`${cur.id} is already ${cur.file.frontmatter.status}`);
+      const rule = ruleOfferedIn(store.journal.read({ type: RULE_OFFERED }), cur.id);
+      if (!rule) throw new Error(`${cur.id} offers no allow rule`);
+      if (!store.config.permissions.allow.includes(rule)) applyConfigSettings(store, { permissions: { allow: [...store.config.permissions.allow, rule] } });
+      const q = store.resolveQuestion(cur.id, 'resolved', `added ${rule}`, 'user');
       return c.json(questionView(store, q, pending(q.id)));
     } catch (e) { return fail(c, e); }
   });

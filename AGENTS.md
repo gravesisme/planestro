@@ -331,6 +331,10 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   one a past approval would have hit) and drift over the journal's `tools.ran` (one per Claude worker turn: what ran
   without a park): allow rules nothing matched, approvals rising. Neither is applied. A delegated permission request
   carries the earlier rulings on its kind of command and the `permission-rubric` partial.
+  One rule is offered to the user by itself (#622, `ruleOffer.ts`): when the orchestrator allows a Bash request and that kind of
+  command's worktree rule would have saved `RULE_OFFER_AFTER` parks, with no request of its kind ever denied and never for what
+  installs, removes or edits, planestro asks once in a question (`permission.rule_offered` is the memory; no item, no wake).
+  The page's **Add this rule** is the user's Settings write, from this machine only; it is never applied otherwise.
   Beside them stand planestro's own built-in readers (`BASE_ALLOWED`, after every deny): what only reads, every path it
   names in the worktree or a scratch folder. That covers Read/Grep/Glob there (symlinks followed, the main checkout still
   asks) and a `sed` or `awk` whose script only prints (`filterAt`: no `w`/`e`/`r`, no `system`/`getline`/`|`/`print >`) (#503).
