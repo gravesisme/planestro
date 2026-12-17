@@ -59,6 +59,20 @@ describe('planestro check --preflight (#337)', () => {
     for (const c of calls) expect(c).toMatch(/^(git (--version|config|rev-parse|remote|ls-remote)|gh (--version|auth status)|claude (--version|auth status)|codex (--version|login status))/);
   });
 
+  it('a project with no GitHub repository fails up front, naming the host origin is on and what is supported', async () => {
+    const elsewhere = await preflight(input({ github: undefined }), fakeEnv({ 'git remote get-url origin': { code: 0, stdout: 'https://ada:s3cret@gitlab.com/acme/repo.git' } }).env);
+    expect(failing(elsewhere)).toEqual(['code_host']);
+    expect(check(elsewhere, 'code_host').detail).toMatch(/origin is on gitlab\.com, not github\.com: .*GitHub Actions.*GitLab, Bitbucket and GitHub Enterprise Server are not supported/);
+    expect(JSON.stringify(elsewhere)).not.toContain('s3cret');
+    expect(elsewhere.checks.some((c) => c.id === 'gh')).toBe(false); // nothing to sign in to
+    // On GitHub but never written down: the repair is the one line to add.
+    const unset = await preflight(input({ github: undefined }), fakeEnv().env);
+    expect(check(unset, 'code_host')).toMatchObject({ status: 'fail', repair: expect.stringContaining('code_repo.github: acme/repo') });
+    // No remote at all: both are said.
+    const bare = await preflight(input({ github: undefined }), fakeEnv({ 'git remote get-url origin': { code: 2 } }).env);
+    expect(failing(bare)).toEqual(['code_remote', 'code_host']);
+  });
+
   const cases: [string, Record<string, Reply>, Parameters<typeof fakeEnv>[1], Partial<PreflightInput>, string, RegExp][] = [
     ['an old Node', {}, { node: '22.3.0' }, {}, 'node', /nvm install 24/],
     ['no git', { 'git --version': { code: -1, stderr: 'ENOENT' } }, {}, {}, 'git', /install git/],

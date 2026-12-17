@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, copyFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join, resolve, relative, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { SCHEMA_VERSION, categoryColors, PLANESTRO_REPO_URL } from '@planestro/shared';
+import { SCHEMA_VERSION, categoryColors, PLANESTRO_REPO_URL, CODE_HOST_REQUIREMENT, githubRepoOf, remoteHost } from '@planestro/shared';
 import { CONFIG_FILE, TOOL_VERSION, registerProject } from './config.ts';
 import { isoLocal } from '@planestro/shared';
 import { assertSafePlanningGit, ensurePlanningIgnores, safePlanningPaths, planningStagePaths } from './store/planningGitSafety.ts';
@@ -85,7 +85,13 @@ export function initDataDir(o: InitOptions): { created: string[] } {
   const name = o.name ?? basename(codeRepo);
   const prefix = (o.prefix ?? (name.replace(/[^A-Za-z]/g, '').slice(0, 2) || 'PL')).toUpperCase();
   const defaultBranch = o.defaultBranch ?? detectDefaultBranch(codeRepo, log);
-  const github = o.github ?? detectGithub(codeRepo);
+  const origin = originOf(codeRepo);
+  const github = o.github ?? (origin && githubRepoOf(origin));
+  // Said now, not at the first pull request: a project elsewhere would plan and implement an item before it stopped.
+  if (!github) {
+    const host = origin && remoteHost(origin);
+    log(`${host ? `origin is on ${host}, not github.com` : origin ? 'origin is not a repository on github.com' : 'the code repository has no origin remote'}: ${CODE_HOST_REQUIREMENT}. Items will stop before their pull request until code_repo.github names the repository (pass --github owner/repo when origin reaches GitHub under another name)`);
+  }
   const relRepo = relative(dataDir, codeRepo) || '.';
   const categories = o.categories?.length ? o.categories : DEFAULT_CATEGORIES;
   const main = o.provider === 'codex' ? 'codex-gpt-6-astra' : 'opus-5-5';
@@ -210,12 +216,8 @@ function detectDefaultBranch(repo: string, log: (m: string) => void): string {
 function insideGitRepo(dir: string): boolean {
   try { execFileSync('git', ['-C', dir, 'rev-parse', '--git-dir'], { stdio: 'ignore' }); return true; } catch { return false; }
 }
-function detectGithub(repo: string): string | undefined {
-  try {
-    const url = execFileSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const m = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec(url);
-    return m?.[1];
-  } catch { return undefined; }
+function originOf(repo: string): string | undefined {
+  try { return execFileSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined; } catch { return undefined; }
 }
 function yamlStr(s: string): string { return /^[A-Za-z0-9_./-]+$/.test(s) ? s : JSON.stringify(s); }
 

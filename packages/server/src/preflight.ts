@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Config, LocalConfig } from '@planestro/shared';
+import { CODE_HOST_REQUIREMENT, githubRepoOf, remoteHost, remoteForDisplay, type Config, type LocalConfig } from '@planestro/shared';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
 export interface PreflightCheck { id: string; label: string; status: CheckStatus; detail: string; repair?: string; network?: boolean }
@@ -76,6 +76,7 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
   }
 
   // The code repository: a HEAD, a remote, and the base on that remote
+  let origin: string | undefined;
   if (!env.exists(input.codeRepo)) add({ id: 'code_repo', label: 'code repository', status: 'fail', detail: `${input.codeRepo} does not exist`, repair: 'set code_repo.path in planestro.yml to your repository' });
   else if (git.code === 0) {
     const head = await run('git', ['rev-parse', '--verify', 'HEAD'], { cwd: input.codeRepo });
@@ -84,7 +85,8 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
     const remote = await run('git', ['remote', 'get-url', 'origin'], { cwd: input.codeRepo });
     if (remote.code !== 0) add({ id: 'code_remote', label: 'code remote', status: 'fail', detail: 'the code repository has no remote named origin: pull requests need one', repair: `cd ${input.codeRepo} && git remote add origin <url> && git push -u origin ${input.defaultBranch}` });
     else {
-      add({ id: 'code_remote', label: 'code remote', status: 'ok', detail: `origin is ${remote.stdout.trim()}` });
+      origin = remote.stdout.trim();
+      add({ id: 'code_remote', label: 'code remote', status: 'ok', detail: `origin is ${remoteForDisplay(origin)}` });
       if (input.offline) add({ id: 'base_branch', label: 'base branch on origin', status: 'skip', detail: 'skipped (--offline)', network: true });
       else {
         const ls = await run('git', ['ls-remote', '--exit-code', '--heads', 'origin', input.defaultBranch], { cwd: input.codeRepo });
@@ -95,8 +97,14 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
     }
   }
 
-  // GitHub, when the project has a repository there
-  if (input.github) {
+  // The code host (codeHost.ts): without it the first item stops at its pull request, a plan and an implementation in.
+  if (!input.github) {
+    const host = origin && remoteHost(origin);
+    const repo = origin && githubRepoOf(origin);
+    add(repo ? { id: 'code_host', label: 'code host', status: 'fail', detail: `code_repo.github is not set, and origin is ${repo} on github.com: pull requests and CI are read through it`, repair: `set code_repo.github: ${repo} in planestro.yml (Settings → Project)` }
+      : { id: 'code_host', label: 'code host', status: 'fail', detail: `${host ? `origin is on ${host}, not github.com` : 'code_repo.github is not set'}: ${CODE_HOST_REQUIREMENT}`,
+        repair: `host the repository on github.com and set code_repo.github to its owner/repo (also when origin reaches GitHub under another name, such as an ssh alias)` });
+  } else {
     const gh = await run('gh', ['--version']);
     if (gh.code !== 0) add({ id: 'gh', label: 'GitHub CLI', status: 'fail', detail: 'gh is not on PATH: pull requests and CI are read through it', repair: 'install the GitHub CLI (https://cli.github.com) and run gh auth login' });
     else if (input.offline) add({ id: 'gh', label: 'GitHub CLI', status: 'skip', detail: 'sign-in not checked (--offline)', network: true });
