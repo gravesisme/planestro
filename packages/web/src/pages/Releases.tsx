@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { charCount, nextVersions, releaseMarkdown, sectionPresetOf, RELEASE_STATUSES, type ReleaseSectionDef, type ReleaseStatus } from '@planestro/shared/view';
-import { api, type ReleaseFields, type ReleaseView } from '../api.ts';
+import { api, type ReleaseChange, type ReleaseFields, type ReleaseView } from '../api.ts';
 import { act, useStore } from '../store.ts';
 import { statusLabel } from '../components/ItemCard.tsx';
 import { setTitle as setTabTitle } from '../tabBadge.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
+import { ago } from './Console.tsx';
 
 const STATUS_HINT: Record<ReleaseStatus, string> = {
   planned: 'being put together', submitted: 'with a store or a reviewer', released: 'out', cancelled: 'never shipped; places no items',
@@ -134,6 +135,25 @@ function ReleaseBody({ release }: { release: ReleaseView }) {
               <td><ActionButton className="small" working="Adding…" onAct={() => patch({ items: [...fm.items, id] })}>add</ActionButton></td></tr>); })}</tbody></table>
         </>}
       </div>
+      <RecentChanges version={release.version} stamp={fm.updated_at} />
+    </div>
+  );
+}
+
+const WHO: Record<string, string> = { user: 'you', operator: 'an MCP client', orchestrator: 'the orchestrator', app: 'planestro' };
+/**
+ * Who last changed this release, and what (#640): a release has no Activity of its own, and an edit made through the
+ * operator MCP would otherwise be text that changed under you. Read again whenever the release is saved.
+ */
+function RecentChanges({ version, stamp }: { version: string; stamp?: string }) {
+  const [changes, setChanges] = useState<ReleaseChange[]>([]);
+  useEffect(() => { let live = true; api.releaseChanges(version).then((c) => { if (live) setChanges(c); }, () => {}); return () => { live = false; }; }, [version, stamp]);
+  if (!changes.length) return null;
+  const what = (c: ReleaseChange) => c.created ? 'created it' : c.was ? `renamed it from ${c.was}` : [...c.fields, ...c.sections].join(', ') || 'saved it';
+  return (
+    <div className="section"><h2>Recent changes</h2>
+      <table><tbody>{changes.map((c, i) => (
+        <tr key={`${c.ts}-${i}`}><td className="muted small" style={{ whiteSpace: 'nowrap' }} title={c.ts}>{ago(c.ts)}</td><td className="small" style={{ whiteSpace: 'nowrap' }}>{WHO[c.actor] ?? c.actor}</td><td className="small" style={{ overflowWrap: 'anywhere' }}>{what(c)}</td></tr>))}</tbody></table>
     </div>
   );
 }
