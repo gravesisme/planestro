@@ -115,7 +115,18 @@ const cleanPath = (p: string | undefined): string | undefined => {
   const path = (p ?? '').trim().replace(/^\.\//, '');
   return path && !path.startsWith('/') && !path.split('/').includes('..') && path.length <= 300 ? path : undefined;
 };
-const findingLine = (f: ReviewFlag) => `${f.severity ?? 'warn'}${f.path ? ` ${f.path}` : ''}: ${f.reason}`;
+export const findingLine = (f: ReviewFlag) => `${f.severity ?? 'warn'}${f.path ? ` ${f.path}` : ''}: ${f.reason}`;
+
+/**
+ * The evaluator's warnings and problems as they stand on a hand-off (#634), worst first: what a merge says in Activity,
+ * journals and hands the orchestrator with `pr_merged`. `info` is left out: it asks for nothing.
+ */
+export function standingFindings(fm: ItemFrontmatter): ReviewFlag[] {
+  const mine = (fm.review_handoff?.flags ?? []).filter((f) => f.by === 'evaluator');
+  return [...mine.filter((f) => f.severity === 'problem'), ...mine.filter((f) => (f.severity ?? 'warn') === 'warn')];
+}
+/** The journal entry a merge writes when findings stood: the record of advice nothing acted on before the merge. */
+export const EVALUATION_STANDING = 'evaluation.standing';
 
 export interface EvaluatorContext {
   readonly store: DataStore;
@@ -405,12 +416,14 @@ export class Evaluator {
       { set: { review_handoff: { ...handoff, ...(flags.length ? { flags } : {}) }, evaluation: { ...intent, state: 'done', at: this.ctx.now(), flags: findings.length, ...(summary ? { reason: summary } : {}) } } },
       { activity: { actor: 'app', text: said } },
     ], 'engine', { commit: `${id}: evaluator flags` });
-    // Its own opt-in (`evaluator.wake_on_problem`): one wake per look, for the orchestrator to judge. Nothing is held or blocked here.
-    const problems = findings.filter((f) => f.severity === 'problem');
-    if (problems.length && store.config.evaluator.wake_on_problem) {
+    // Its own opt-ins (`evaluator.wake_on_problem`, `wake_on_warn`, #634): one wake per look, for the orchestrator to judge,
+    // problems first; `info` never wakes. Nothing is held or blocked here.
+    const cfg = store.config.evaluator;
+    const waking = [...(cfg.wake_on_problem ? findings.filter((f) => f.severity === 'problem') : []), ...(cfg.wake_on_warn ? findings.filter((f) => f.severity === 'warn') : [])];
+    if (waking.length) {
       this.ctx.wakeOrchestrator('evaluation_flagged', id, {
-        head: intent.head, findings: problems.map(findingLine),
-        note: 'The advisory evaluator read this pull request\'s diff against the item and its approved plan and reports the above. It is a second opinion, not a verdict, and planestro has held, blocked and changed nothing for it. Read the diff yourself before you act. If a finding holds, message_session tells the worker what is missing (it fixes it in a new turn), or skip_merge holds the pull request with the reason for the user; if none holds, do nothing and say so in done_with_wake.',
+        head: intent.head, findings: waking.map(findingLine),
+        note: 'The advisory evaluator read this pull request\'s diff against the item and its approved plan and reports the above. It is a second opinion, not a verdict, and planestro has held, blocked and changed nothing for it, so a pull request nothing holds merges once its checks are green. Read the diff yourself before you act. If a finding holds, message_session tells the worker what is missing (it fixes it in a new turn), or skip_merge holds the pull request with the reason for the user; if it has merged already, ask_user says what stood and what it would take to put right. If none holds, do nothing and say so in done_with_wake.',
       });
     }
     return undefined;

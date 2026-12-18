@@ -593,7 +593,9 @@ export const Config = z.object({
     timeout_min: z.number().positive().default(10),
     /** A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`); it still blocks and holds nothing by itself. On unless switched off. */
     wake_on_problem: z.boolean().default(true),
-  }).default({ enabled: false, budget_usd: 1, budget_tokens: 60_000, max_diff_chars: 60_000, max_per_item: 3, timeout_min: 10, wake_on_problem: true }),
+    /** A finding of severity `warn` wakes it the same way, in the same one wake per look (#634): without it a warn on a pull request nothing holds merges unread. On unless switched off; `info` never wakes. */
+    wake_on_warn: z.boolean().default(true),
+  }).default({ enabled: false, budget_usd: 1, budget_tokens: 60_000, max_diff_chars: 60_000, max_per_item: 3, timeout_min: 10, wake_on_problem: true, wake_on_warn: true }),
   test_runs: z.object({
     /** Command prefixes that run tests, e.g. `npm test`, `./tools/run_checks.sh`. Empty: nothing is recorded. */
     patterns: z.array(z.string().min(1)).default([]),

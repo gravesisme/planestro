@@ -1,3 +1,4 @@
+import { standingFindings, findingLine, EVALUATION_STANDING } from './evaluator.ts';
 import { join } from 'node:path';
 import { isoLocal, type ItemFrontmatter } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
@@ -717,7 +718,18 @@ export class MergePipeline {
     ], 'engine', { commit: `${id}: merge` });
     this.ctx.store.journal.end(opId, id, 'ok', { merged: true, validated_by: validated });
     this.ctx.note('info', `${id}: PR #${fm.pr} merged into ${base}`);
-    this.ctx.wakeOrchestrator('pr_merged', id);
+    // The evaluator's warnings and problems still on the hand-off (#634): advisory, so the merge went ahead; they are said
+    // here, journaled and handed to the orchestrator with the merge, so advice on a pull request nothing held is still read.
+    const standing = standingFindings(this.ctx.store.requireItem(id).file.frontmatter);
+    if (standing.length) {
+      const lines = standing.map(findingLine);
+      this.ctx.store.mutateItem(id, [{ activity: { actor: 'app', text: `merged with ${standing.length} evaluator finding${standing.length === 1 ? '' : 's'} standing (advisory; nothing waited on ${standing.length === 1 ? 'it' : 'them'}): ${lines.slice(0, 4).join('; ').slice(0, 500)}${standing.length > 4 ? ` (+${standing.length - 4} more)` : ''}` } }], 'engine');
+      this.ctx.store.journal.append({ type: EVALUATION_STANDING, item: id, actor: 'engine', data: { pr: fm.pr, head: headSha, findings: standing.map((f) => ({ severity: f.severity ?? 'warn', ...(f.path ? { path: f.path } : {}), reason: f.reason })) } });
+    }
+    this.ctx.wakeOrchestrator('pr_merged', id, standing.length ? {
+      standing_findings: standing.map(findingLine),
+      note: 'The advisory evaluator\'s findings above still stood on this pull request when it merged. Nothing waited on them. If one holds and matters, ask_user says what merged and what it would take to put right; otherwise say so in done_with_wake.',
+    } : undefined);
     this.ctx.announce('on_merge', `${id} merged`, `PR #${fm.pr} merged into ${base}: ${fm.title}`, id);
     await this.ctx.cleanupReconcile.cleanup(id);
   }

@@ -225,7 +225,8 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   `plan_approved_at` (`decidedSince`, #610: the user's and the orchestrator's decisions, messages, answers and unblock
   instructions, newest kept), and a later decision replaces the plan; while a message or `pending_turn` waits it does not look. One capped custom turn on `evaluator.model` (else the
   orchestrator's), Read/Grep/Glob and `report_evaluation` only, no `secret_env`; journaled `evaluation` and one `usage.turn`
-  (role `evaluator`, stage `evaluation`), never the item's totals. `wake_on_problem` (on by default) wakes `evaluation_flagged` once.
+  (role `evaluator`, stage `evaluation`), never the item's totals. `wake_on_problem` and `wake_on_warn` (both on by default) wake `evaluation_flagged` once per look, never for `info` (#634);
+  warnings and problems standing at a merge are said in Activity, journaled (`evaluation.standing`) and handed over with `pr_merged`.
 - An item that returns to QUEUED after an icebox/backlog round-trip reuses the
   worktree it already has; setup hooks are not re-run.
 - A hold (`skip_merge`) carries its reason in `hold_reason`, which lasts exactly as long as the
