@@ -2,14 +2,14 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { STATUSES, PRIORITIES, KINDS, decisionOf, laneOf, findModel, canPlan, getSection, mcpBudgetOf, getQuestionSection, parseThread, type DecisionAction } from '@planestro/shared';
-import { actingAs, type DataStore, type StoredItem, type StoredQuestion, type ItemOp } from '../store/DataStore.ts';
+import { STATUSES, PRIORITIES, KINDS, decisionOf, laneOf, findModel, canPlan, getSection, mcpBudgetOf, getQuestionSection, parseThread, charCount, RELEASE_STATUSES, DATE_RE, type DecisionAction, type ReleaseSectionDef } from '@planestro/shared';
+import { actingAs, type DataStore, type StoredItem, type StoredQuestion, type StoredRelease, type ItemOp } from '../store/DataStore.ts';
 import { notesWithLinks, fileNote, markNotes } from '../engine/feedback.ts';
 import type { GhPort } from '../engine/ports.ts';
 import type { Engine } from '../engine/Engine.ts';
 import { TOOL_VERSION } from '../config.ts';
 import { listInstances, readInstance, pgidOf, uptime, type Instance } from '../instances.ts';
-import { itemView, providerGuardsView } from './views.ts';
+import { itemView, providerGuardsView, releaseView } from './views.ts';
 import { itemModelSwitchOps } from '../providerSwitch.ts';
 import { allowedHosts, hostnameOf, fromThisMachine } from '../guard.ts';
 import { McpAttachments, readMcpAttachments, type McpAttachmentInput } from './mcpAttachments.ts';
@@ -33,9 +33,9 @@ import { McpAttachments, readMcpAttachments, type McpAttachmentInput } from './m
 // inherited, and a project's own MCP servers may not point at an operator endpoint (operatorMcpUrl).
 
 /** The tools this endpoint always offers. */
-export const OPERATOR_READ_TOOLS = ['list_items', 'get_item', 'get_state', 'list_notes', 'list_questions'] as const;
+export const OPERATOR_READ_TOOLS = ['list_items', 'get_item', 'get_state', 'list_notes', 'list_questions', 'list_releases', 'get_release'] as const;
 /** Listed only with `operator_mcp.allow_writes` (#232); off, they are unknown tools. Files only: nothing starts work. */
-export const OPERATOR_WRITE_TOOLS = ['create_item', 'edit_item', 'attach_file', 'mark_note'] as const;
+export const OPERATOR_WRITE_TOOLS = ['create_item', 'edit_item', 'attach_file', 'mark_note', 'edit_release'] as const;
 /** Listed only with `operator_mcp.allow_actions` (#365); off, they are unknown tools. */
 export const OPERATOR_ACTION_TOOLS = ['unblock_item', 'send_message', 'answer_question', 'answer_question_card', 'answer_decision', 'answer_audition', 'answer_review_choice', 'decide_permission', 'sync_item', 'rerun_ci', 'file_note'] as const;
 /** Listed only with `operator_mcp.allow_decisions`: the board's decisions about an item's run, for a supervising session the user directs. */
@@ -47,9 +47,9 @@ export const OPERATOR_TOOLS = [...OPERATOR_READ_TOOLS, ...OPERATOR_WRITE_TOOLS, 
 
 /** Each opt-in, what it adds: named in the endpoint's instructions while it is off, so a session says which setting would offer a tool instead of going around the endpoint. */
 const OPT_INS = [
-  ['allow_writes', 'create_item, edit_item, attach_file, mark_note'],
+  ['allow_writes', 'create_item, edit_item, attach_file, mark_note, edit_release'],
   ['allow_actions', 'unblock_item, send_message, answer_question, answer_question_card, answer_decision, answer_audition, answer_review_choice, decide_permission, sync_item, rerun_ci, file_note'],
-  ['allow_decisions', 'approve_plan, reject_plan, discard_item, close_as_done, set_hold, release_hold'],
+  ['allow_decisions', 'approve_plan, reject_plan, discard_item, close_as_done, set_hold, release_hold, and a release marked released or cancelled, on edit_release'],
   ['allow_submit', 'submit_item, move_item'],
   ['allow_models', "an item's planner and implementer, on create_item and edit_item"],
   ['allow_card_actions', "a decision-card option that carries an action, on answer_decision, an audition's picks, on answer_audition, and the pick on a review's choice cards, on answer_review_choice"],
@@ -187,7 +187,7 @@ export function operatorServer(store: DataStore, engine: Engine, caller: Operato
   const { allow_writes: writes, allow_actions: actions, allow_decisions: decisions, allow_submit: submits } = cfg;
   const models = cfg.allow_models;
   const modelField = (role: 'planner' | 'implementer') => z.string().trim().min(1).optional().describe(models ? `The model that ${role === 'planner' ? 'plans' : 'implements'} it, on the user's word: one of ${store.config.models.filter((m) => role === 'implementer' || canPlan(m)).map((m) => m.id).join(', ')}; omitted, ${store.config.defaults[role]}` : 'Refused: operator_mcp.allow_models is off, so models are set on the board');
-  const offers = [writes && `create_item, which files a new item${submits ? '' : ' for the user to submit'} (screenshots attached), edit_item, attach_file and mark_note`, actions && 'item actions (unblock_item, send_message, answer_question, answer_question_card, answer_decision, answer_audition, decide_permission, sync_item, rerun_ci, file_note) that act as the board does, recorded in Activity as [operator]', decisions && 'decisions (approve_plan, reject_plan, discard_item, close_as_done, set_hold, release_hold) as the board makes them', submits && 'submit_item and move_item (Icebox, backlog, order), on the user\'s word'].filter(Boolean).join(', and ');
+  const offers = [writes && `create_item, which files a new item${submits ? '' : ' for the user to submit'} (screenshots attached), edit_item, attach_file, mark_note and edit_release (a release page's fields and sections)`, actions && 'item actions (unblock_item, send_message, answer_question, answer_question_card, answer_decision, answer_audition, decide_permission, sync_item, rerun_ci, file_note) that act as the board does, recorded in Activity as [operator]', decisions && 'decisions (approve_plan, reject_plan, discard_item, close_as_done, set_hold, release_hold) as the board makes them', submits && 'submit_item and move_item (Icebox, backlog, order), on the user\'s word'].filter(Boolean).join(', and ');
   const off = OPT_INS.filter(([key]) => !cfg[key]).map(([key, tools]) => `operator_mcp.${key} (${tools})`);
   // A session that wants what no tool offers must not reach for the board's HTTP routes or the item files: it would act as the user, unrecorded as [operator].
   const limits = `Change the backlog only through these tools: never through planestro's HTTP API or by editing its files.${off.length ? ` Off in this project's planestro.yml: ${off.join('; ')}. To do one of those, say which setting would offer it (Settings → Project → Your own MCP clients), or leave it to the user on the board.` : ''}`;
@@ -259,12 +259,42 @@ export function operatorServer(store: DataStore, engine: Engine, caller: Operato
     inputSchema: { status: z.enum(['open', 'resolved', 'withdrawn', 'all']).optional().describe('open (default), resolved, withdrawn, or all'), item: z.string().optional().describe('Only the cards about this item id') },
     annotations: READ_ONLY,
   }, async ({ status, item }) => json(store.listQuestions({ ...(status === 'all' ? {} : { status: status ?? 'open' }), ...(item ? { item } : {}) }).map((q) => questionSummary(q))));
+  server.registerTool('list_releases', {
+    description: "The project's releases (the Releases page), one line each: version, title, status, the date it aims for or shipped on, tag, how many items it shipped and how many are planned for it. get_release for one in full.",
+    inputSchema: { status: z.enum(RELEASE_STATUSES).optional().describe('Only releases in this status') },
+    annotations: READ_ONLY,
+  }, async ({ status }) => json(store.listReleases().filter((r) => !status || r.file.frontmatter.status === status).map((r) => releaseSummary(store, r))));
+  server.registerTool('get_release', {
+    description: "One release in full, as its page shows it: its fields, the items it shipped, the items planned for it, and every section the project defines with its text, its character count, its limit if it has one, and whether it carries forward (a new release starts with that text). Changing one is edit_release (with allow_writes).",
+    inputSchema: { version: z.string().describe('The release version, e.g. 1.8.0') },
+    annotations: READ_ONLY,
+  }, async ({ version }) => { try { return json(releaseDetail(store, store.requireRelease(version))); } catch (e) { return opError(e); } });
   if (writes) registerWrites(server, store, engine, caller, modelField);
   if (actions) registerItemActions(server, store, engine as ActingEngine);
   if (decisions) registerDecisions(server, store, engine);
   if (submits) registerSubmit(server, store, engine);
   return server;
 }
+
+/** The project's sections first, in its order, then anything else the file holds: as the release page lists them. */
+function releaseSectionDefs(store: DataStore, r: StoredRelease): ReleaseSectionDef[] {
+  const defs = store.config.releases.sections;
+  return [...defs, ...r.file.sections.filter((s) => s.title && !defs.some((d) => d.title === s.title)).map((s) => ({ title: s.title, carry: false }))];
+}
+function releaseSummary(store: DataStore, r: StoredRelease) {
+  const v = releaseView(store, r); const fm = r.file.frontmatter;
+  return { version: r.version, ...(fm.title ? { title: fm.title } : {}), status: fm.status, ...(fm.date ? { date: fm.date } : {}), ...(fm.tag ? { tag: fm.tag } : {}), items: fm.items.length, planned: v.planned.length };
+}
+/** A release as a session reads it (#640): every section with its count and limit, so an edit can be checked before it is sent. */
+function releaseDetail(store: DataStore, r: StoredRelease) {
+  const v = releaseView(store, r);
+  const body = (title: string) => r.file.sections.find((s) => s.title === title)?.body ?? '';
+  return {
+    ...releaseSummary(store, r), items: r.file.frontmatter.items, planned: v.planned, landed_not_listed: v.landed, updated_at: r.file.frontmatter.updated_at,
+    sections: releaseSectionDefs(store, r).map((d) => ({ name: d.title, text: body(d.title), chars: charCount(body(d.title)), ...(d.max_chars ? { max_chars: d.max_chars } : {}), carries_forward: Boolean(d.carry), ...(d.hint ? { hint: d.hint } : {}) })),
+  };
+}
+const listed = (names: string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 /** A question card as a session reads it: what was asked, and what has been said since. */
 function questionSummary(q: StoredQuestion) {
@@ -321,6 +351,44 @@ function registerWrites(server: McpServer, store: DataStore, engine: Engine, cal
       const edited = await actingAs('operator', async () => store.editItem(id, ops));
       store.journal.append({ type: 'operator_mcp.action', item: id, actor: 'operator', data: { tool: 'edit_item', fields: [...modelFields, ...Object.keys(set), ...unset, ...(description !== undefined ? ['Description'] : []), ...(notes !== undefined ? ['Notes'] : [])] } });
       return json(itemSummary(store, edited));
+    } catch (e) { return opError(e); }
+  });
+  server.registerTool('edit_release', {
+    description: "Edit a release page (#640), as the Releases page does: its title, the date it aims for, its tag, and the text of any section by name (get_release lists them). Each section given is replaced whole; the others are left alone. A text over its section's limit is refused, naming the section and the count, and then nothing is changed. `status` planned or submitted is a plain edit; released or cancelled is the user's decision: it needs operator_mcp.allow_decisions and the user's `word`. Nothing here creates, renames or deletes a release, or changes which items it shipped: those stay on the page.",
+    inputSchema: {
+      version: z.string().describe('The release version, e.g. 1.8.0'),
+      title: z.string().nullable().optional().describe('The title, or null to clear'),
+      date: z.string().nullable().optional().describe('YYYY-MM-DD: the date it aims for (or shipped on), or null to clear'),
+      tag: z.string().nullable().optional().describe('The git tag, or null to clear'),
+      status: z.enum(RELEASE_STATUSES).optional(),
+      word: z.string().trim().min(1).optional().describe('What the user said, when status is released or cancelled, e.g. "1.8.0 went live this morning"'),
+      sections: z.record(z.string().min(1), z.string()).optional().describe('Section name to its new text, whole, e.g. { "Keywords": "…" }'),
+    },
+    annotations: FILES,
+  }, async ({ version, status, word, sections, ...fields }) => {
+    try {
+      const cur = store.requireRelease(version);
+      const defs = releaseSectionDefs(store, cur);
+      const given = Object.entries(sections ?? {});
+      const unknown = given.map(([name]) => name).filter((name) => !defs.some((d) => d.title === name));
+      if (unknown.length) throw new Error(`${version} has no section ${listed(unknown.map((n) => `"${n}"`))}: its sections are ${listed(defs.map((d) => `"${d.title}"`))} (names are exact); nothing was changed`);
+      // The page shows a counter and lets the user go over on purpose; a session's text is checked, since nobody is watching the counter.
+      const over = given.map(([name, text]) => ({ name, n: charCount(text), max: defs.find((d) => d.title === name)!.max_chars })).filter((x) => x.max !== undefined && x.n > x.max);
+      if (over.length) throw new Error(`${over.map((x) => `"${x.name}" is ${x.n} characters, over its limit of ${x.max}`).join('; ')}: nothing was changed`);
+      if (fields.date && !DATE_RE.test(fields.date)) throw new Error('date: YYYY-MM-DD');
+      const moves = status !== undefined && status !== cur.file.frontmatter.status;
+      if (moves && (status === 'released' || status === 'cancelled')) {
+        if (!store.config.operator_mcp.allow_decisions) throw new Error(`marking a release ${status} is the user's decision: from here it needs operator_mcp.allow_decisions; it is off (${SETTINGS_PLACE} → "May make decisions on items"), so nothing was changed: the user sets it on the Releases page, or turns that on`);
+        if (!word) throw new Error(`marking a release ${status} is the user's decision: pass their own words as \`word\`; nothing was changed`);
+      }
+      const set = Object.fromEntries(Object.entries({ ...fields, ...(moves ? { status } : {}) }).filter(([, v]) => v !== undefined));
+      const changed = given.filter(([name, text]) => (cur.file.sections.find((s) => s.title === name)?.body ?? '') !== text.trim()).map(([name]) => name);
+      if (!Object.keys(set).length && !changed.length) return json({ said: 'nothing to change: it already reads so', release: releaseDetail(store, cur) });
+      const edited = await actingAs('operator', async () => store.editRelease(version, { fields: set, sections: Object.fromEntries(given.filter(([name]) => changed.includes(name))) }));
+      store.journal.append({ type: 'operator_mcp.action', actor: 'operator', data: { tool: 'edit_release', version, fields: Object.keys(set), sections: changed, ...(moves && word ? { word } : {}) } });
+      const carried = changed.filter((name) => defs.find((d) => d.title === name)?.carry);
+      const said = [`changed ${listed([...Object.keys(set), ...changed.map((n) => `"${n}"`)])}`, carried.length ? `${listed(carried.map((n) => `"${n}"`))} ${carried.length === 1 ? 'carries' : 'carry'} forward: the next release created starts with this text` : ''].filter(Boolean).join('; ');
+      return json({ said, release: releaseDetail(store, edited) });
     } catch (e) { return opError(e); }
   });
   server.registerTool('attach_file', {

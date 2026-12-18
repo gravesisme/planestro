@@ -83,6 +83,20 @@ export function releaseView(store: DataStore, r: StoredRelease) {
 }
 export type ReleaseView = ReturnType<typeof releaseView>;
 
+/** How far back a release's change list reads the journal. */
+const RELEASE_CHANGES_DAYS = 120;
+/**
+ * Who last changed a release and what (#640), newest first, from the journal's `release.created` / `release.updated`:
+ * a release file has no Activity of its own, and an edit made through the operator MCP has to be visible on the page.
+ */
+export function releaseChanges(store: DataStore, version: string, limit = 12): { ts: string; actor: string; created?: true; was?: string; fields: string[]; sections: string[] }[] {
+  const since = new Date(Date.now() - RELEASE_CHANGES_DAYS * 86_400_000).toISOString();
+  return store.journal.read({ types: ['release.created', 'release.updated'], since })
+    .filter((e) => e.data?.version === version)
+    .slice(-limit).reverse()
+    .map((e) => ({ ts: e.ts, actor: String(e.actor ?? 'user'), ...(e.type === 'release.created' ? { created: true as const } : {}), ...(typeof e.data?.was === 'string' ? { was: e.data.was } : {}), fields: ((e.data?.fields as string[] | undefined) ?? []), sections: ((e.data?.sections as string[] | undefined) ?? []) }));
+}
+
 /**
  * A question as its page shows it. `pending`: a wake about it is queued or running (the engine's
  * memory, not the file's). The list leaves out the details and the thread, which only the page reads.

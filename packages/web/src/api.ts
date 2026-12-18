@@ -185,6 +185,7 @@ export const api = {
   renderPrompt: (name: string, itemId?: string) => req<{ text: string }>('POST', `/api/prompts/${name}/render`, { itemId }),
   createRelease: (body: { version: string; title?: string; date?: string }) => req<ReleaseView>('POST', '/api/releases', body),
   patchRelease: (version: string, body: { fields?: ReleaseFields; sections?: Record<string, string> }) => req<ReleaseView>('PATCH', `/api/releases/${encodeURIComponent(version)}`, body),
+  releaseChanges: (version: string) => req<ReleaseChange[]>('GET', `/api/releases/${encodeURIComponent(version)}/changes`),
   deleteRelease: (version: string) => req<{ ok: true }>('DELETE', `/api/releases/${encodeURIComponent(version)}`),
   /** Move the items planned for a release to another, or clear them (`to: null`): the page's answer on a rename, cancel or delete (#375). */
   retargetRelease: (version: string, to: string | null) => req<{ items: string[] }>('POST', `/api/releases/${encodeURIComponent(version)}/retarget`, { to }),
@@ -258,3 +259,6 @@ export const api = {
   gitCommit: () => req<{ committed: boolean }>('POST', '/api/git/commit'),
   gitPush: () => req<{ pushed: boolean }>('POST', '/api/git/push'),
 };
+
+/** One recorded change to a release (#640): who, when, and which fields and sections. */
+export interface ReleaseChange { ts: string; actor: string; created?: true; was?: string; fields: string[]; sections: string[] }

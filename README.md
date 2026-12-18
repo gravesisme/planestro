@@ -281,6 +281,9 @@ in:
   was done with.
 - `list_questions`: the orchestrator's question cards for the user (`Q-<n>`),
   open ones by default, each with its summary, recommendation and thread.
+- `list_releases` and `get_release`: the release pages; one in full lists every
+  section with its text, its character count, its limit and whether it carries
+  forward.
 - `create_item`, `edit_item`, `attach_file` and `mark_note`: with `operator_mcp.allow_writes:
   true` in `planestro.yml` (off by default). `create_item` files a new item
   (title, description, kind, category, priority, attachments) to Not yet submitted, marked
@@ -288,6 +291,10 @@ in:
   priority, release, epic, dependencies, Description or Notes; `attach_file`
   puts files on an existing item; `mark_note` records the issues a note became,
   or handled with none. None of them starts, holds or merges work.
+  `edit_release`, under the same opt-in, sets a release's title, date, tag and the
+  text of any section by name, each replaced whole; a text over its section's limit
+  is refused. Marking a release released or cancelled also needs
+  `operator_mcp.allow_decisions` and your own words.
   With `operator_mcp.allow_models: true` (its own opt-in, off by default),
   `create_item` and `edit_item` also take `planner` and `implementer`: a model
   the project defines, changed as the item's model picker does. Off, a call

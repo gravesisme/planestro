@@ -18,7 +18,7 @@ import { allowedTransitions, STARTED_NO_PR, parsePromptFile, RenderError, STATUS
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { Engine } from '../engine/Engine.ts';
 import type { ConsoleBuffer } from '../store/ConsoleBuffer.ts';
-import { itemView, promptView, releaseView, scheduleView, questionView, stateView, guardView, modeView, runnerStallsView, publicLocal } from './views.ts';
+import { itemView, promptView, releaseView, releaseChanges, scheduleView, questionView, stateView, guardView, modeView, runnerStallsView, publicLocal } from './views.ts';
 import { applyConfigSettings, applyLocalSettings, putModel, removeModel, runningKeys } from '../settingsWrite.ts';
 import { fromThisMachine } from '../guard.ts';
 import { projectsOverview, liveOverviewDeps, type OverviewDeps } from '../projects.ts';
@@ -404,6 +404,7 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
 
   api.get('/releases', (c) => c.json(store.listReleases().map((r) => releaseView(store, r))));
   api.get('/releases/:version', (c) => { const r = store.getRelease(c.req.param('version')); return r ? c.json(releaseView(store, r)) : c.json({ error: 'not found' }, 404); });
+  api.get('/releases/:version/changes', (c) => c.json(store.getRelease(c.req.param('version')) ? releaseChanges(store, c.req.param('version')) : []));
   api.post('/releases', async (c) => {
     try {
       const input = z.object({ version: z.string().min(1), title: z.string().optional(), status: z.enum(RELEASE_STATUSES).optional(), date: z.string().optional() }).parse(await c.req.json());

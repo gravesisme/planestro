@@ -723,7 +723,8 @@ export class DataStore {
     fm.updated_at = isoLocal();
     const stored = this.writeRelease(file);
     if (next !== version) { unlinkSync(current.path); this.releases.delete(version); }
-    this.journal.append({ type: 'release.updated', actor, data: { version: next, ...(next !== version ? { was: version } : {}), fields: Object.keys(f), sections: Object.keys(change.sections ?? {}) } });
+    // Who it was, as an item's Activity would say it (#640): an operator MCP edit reads `operator`, so a page that changed under the user is explained.
+    this.journal.append({ type: 'release.updated', actor: attributed(actor === 'engine' ? 'app' : actor), data: { version: next, ...(next !== version ? { was: version } : {}), fields: Object.keys(f), sections: Object.keys(change.sections ?? {}) } });
     this.emit({ type: 'release.updated', version: next });
     if (said.length) {
       this.cancelCommit(`release:${version}`); // the pending text edit rides along in this commit

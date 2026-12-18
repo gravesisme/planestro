@@ -180,7 +180,9 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   on the board), and `answer_audition` relays the picks through `Engine.respond`; `answer_review_choice` (#628) relays the pick on a review's
   choice cards through `Engine.pickReviewChoice`, with the user's `word`, and the hold stays. `answer_question_card` (with `allow_actions`)
   posts the user's answer in a `Q-<n>` thread as a `user` line that says it was relayed, waking `question_message`, or
-  resolves it with `close`. `allow_models` lets `create_item` / `edit_item` set an item's planner and implementer.
+  resolves it with `close`. Release pages are read with `list_releases` / `get_release` and edited with `edit_release` (#640,
+  `allow_writes`): sections by name, whole, refused over `max_chars`; `released` / `cancelled` need `allow_decisions` and the
+  user's `word`. `release.updated` carries who (`operator`), and the page lists it (`releaseChanges`, Recent changes). `allow_models` lets `create_item` / `edit_item` set an item's planner and implementer.
 - **Undo last turn** (#234): each worker implement/fix turn is bracketed by checkpoints of its worktree, read through a
   temporary index (the index's tree, every file git does not ignore, HEAD and the index kept as parents) under
   `refs/planestro/checkpoints/<item>/<n>/{before,after}`; refs are only added. The user's Undo (never an orchestrator tool)
