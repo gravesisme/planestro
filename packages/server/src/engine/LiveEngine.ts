@@ -456,7 +456,7 @@ export class LiveEngine implements Engine {
       budgetLine: (id) => this.budgetLine(id),
       syncWithBase: (id) => this.syncWithBase(id, { by: 'orchestrator' }),
       resolveEpicConflict: (id, hint) => this.retryEpicConflict(id, hint, 'orchestrator'),
-      answerQuestion: (id, answers) => this.orchestratorAnswers(id, answers),
+      answerQuestion: (id, answers, syncFirst) => this.orchestratorAnswers(id, answers, syncFirst),
       setItemFields: (id, fields) => this.orchestratorSetsFields(id, fields),
       recreateWorktree: (id, message) => this.recreateWorktree(id, message),
       retryOp: (id) => this.retryOp(id),
@@ -983,7 +983,7 @@ export class LiveEngine implements Engine {
     return `started: nothing was live on ${id}, so its session's ${phase} turn starts now with the message`;
   }
 
-  async respond(id: string, payload: Record<string, unknown>, by: 'user' | 'orchestrator' = 'user'): Promise<void> {
+  async respond(id: string, payload: Record<string, unknown>, by: 'user' | 'orchestrator' = 'user', opts: { note?: string } = {}): Promise<void> {
     const item = this.store.requireItem(id);
     const fm = item.file.frontmatter;
     const phase = this.phaseFor(fm.status);
@@ -998,7 +998,7 @@ export class LiveEngine implements Engine {
       const pending = (fm.op_data?.pending_messages as string[] | undefined) ?? [];
       const also = pending.length ? `\n\nAlso, from the user while you waited (these may change the brief):\n\n${pending.map((m) => `- ${m}`).join('\n')}` : '';
       this.store.mutateItem(id, [{ unset: ['awaiting', 'awaiting_data', 'triage'] }, ...(pending.length ? [{ set: { op_data: { ...(fm.op_data ?? {}), pending_messages: [] } } } as ItemOp] : []), { activity: { actor: by, text: `answered: ${Object.values(answers).join(' / ')}${pending.length ? ` (with ${pending.length} queued message${pending.length === 1 ? '' : 's'})` : ''}` } }], by, { commit: `${id}: answer questions${by === 'orchestrator' ? ' (orchestrator)' : ''}` });
-      this.queueTurn(id, phase, `${this.resumeNote(id, 'your questions')}\n\nAnswers to your questions:\n\n${text}${also}\n\nContinue.`);
+      this.queueTurn(id, phase, `${this.resumeNote(id, 'your questions')}${opts.note ? `\n\n${opts.note}` : ''}\n\nAnswers to your questions:\n\n${text}${also}\n\nContinue.`);
       return;
     }
     if (payload.kind === 'audition') {
@@ -2132,7 +2132,7 @@ export class LiveEngine implements Engine {
 
   private async orchestratorUnblocks(id: string, message?: string, syncFirst = false, fresh = false): Promise<string> {
     const fm = this.store.requireItem(id).file.frontmatter;
-    if (!fm.blocked && fm.awaiting !== 'user') return `nothing to unblock: ${id} is not blocked${fm.awaiting ? ` (it is awaiting ${fm.awaiting}; answer that instead)` : ''}`;
+    if (!fm.blocked && fm.awaiting !== 'user') return `nothing to unblock: ${id} is not blocked${fm.awaiting ? ` (it is awaiting ${fm.awaiting}; answer that instead${fm.awaiting === 'question' ? ': answer_question, with sync_first: true when its branch needs what merged meanwhile' : ''})` : ''}`;
     const busy = this.busyWith(id); if (busy) return `not now: ${busy}`;
     // A message no session will read is refused before anything moves (#500): LM-64's red epic was told "the session resumes", and nothing ran for 3.5 h.
     // An engine stop is retried, its message a note in Activity (#211, #439): said so below, not refused.
@@ -2206,12 +2206,17 @@ export class LiveEngine implements Engine {
     return `committed ${head.slice(0, 7)}: ${named.length} file${named.length === 1 ? '' : 's'}. ${left.length ? `Still uncommitted: ${left.slice(0, 8).join(', ')} (commit what belongs the same way; the rest needs a session or a person).` : `The tree is clean: ${next}.`} Nothing was pushed and ${id} is as ${fm.blocked ? 'blocked' : 'it was'}.`;
   }
 
-  private async orchestratorAnswers(id: string, answers: Record<string, string>): Promise<string> {
-    const fm = this.store.requireItem(id).file.frontmatter;
-    if (fm.awaiting !== 'question') return `nothing to answer: ${id} is not waiting on a question`;
+  private async orchestratorAnswers(id: string, answers: Record<string, string>, syncFirst = false): Promise<string> {
+    const waiting = (): boolean => this.store.requireItem(id).file.frontmatter.awaiting === 'question';
+    if (!waiting()) return `nothing to answer: ${id} is not waiting on a question`;
     if (!Object.keys(answers ?? {}).length) return 'give at least one answer';
-    await this.respond(id, { kind: 'question', answers }, 'orchestrator');
-    return 'answered; the session resumes with your answers';
+    if (!syncFirst) { await this.respond(id, { kind: 'question', answers }, 'orchestrator'); return 'answered; the session resumes with your answers'; }
+    // Sync first (#639): a dependency that merged while the question sat open is in the branch before the session reads the
+    // answer. Whatever keeps the rebase from happening never keeps the answer from the session; both are told which it was.
+    const pre = await this.baseSync.syncBeforeTurn(id, 'orchestrator');
+    if (!waiting()) return `not answered: ${id} stopped waiting on its question while its branch was synced (${pre.said}); read its state again`;
+    await this.respond(id, { kind: 'question', answers }, 'orchestrator', { note: pre.note });
+    return `answered; the session resumes with your answers; ${pre.said}`;
   }
 
   private orchestratorSetsFields(id: string, fields: Record<string, unknown>): string {

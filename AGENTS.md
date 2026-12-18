@@ -78,8 +78,9 @@ Between turns the same sync runs on demand (`Engine.syncWithBase`: the item's
 `sync_first`, `resume_after`, and plan approval before the implement turn
 starts unless `sync_first: false`, #217): never while a turn or op is live, pushed
 only if the branch is already on the remote, and a conflict goes to the session.
-In review, `unblock_item` with `sync_first` and a message rebases first when it can (`syncBeforeReviewTurn`, #617); a conflict there is
+In review, `unblock_item` with `sync_first` and a message rebases first when it can (`syncBeforeTurn`, #617); a conflict there is
 aborted and the session resumes with the message either way, told whether its branch was rebased.
+`answer_question` with `sync_first` does the same for an item waiting on its worker's question (`syncBeforeTurn`, #639): the answer reaches the session either way.
 A worker's rebase conflict is never the worker's integration step (HH-532): planestro leaves the rebase stopped at it
 (`op_data.rebase_continue`), the session edits only the conflicted files, and planestro continues the rebase, checks it
 (finished, clean, contains `origin/<base>`) and pushes it, or aborts it back to the old head and blocks `sync_conflict`;
