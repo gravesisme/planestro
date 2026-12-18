@@ -521,6 +521,7 @@ Its prompt is `evaluate-handoff` in the prompt library ([Prompts](prompts.md)), 
 | `evaluator.max_per_item` | `3` | How many different diffs of one item are checked. |
 | `evaluator.timeout_min` | `10` | A check with no report after this long is ended and said in Activity. |
 | `evaluator.wake_on_problem` | `true` | A finding of severity `problem` wakes the orchestrator once (`evaluation_flagged`) to judge it. planestro still holds and blocks nothing for a finding; the orchestrator may message the worker or hold the pull request with its own tools. |
+| `evaluator.wake_on_warn` | `true` | A finding of severity `warn` wakes the orchestrator too, in the same one wake per check (#634). A pull request nothing holds merges on green, so without it a warning is usually read by nobody. `info` never wakes. Warnings and problems still standing when a pull request merges are said in its Activity (`merged with N evaluator findings standing`), journaled (`evaluation.standing`), handed to the orchestrator with the `pr_merged` wake and kept on the item's page. |
 
 ### Releases
 
