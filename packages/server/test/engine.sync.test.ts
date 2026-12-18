@@ -784,6 +784,59 @@ describe('a pull request whose rebase conflicts: planestro holds the rebase and 
   });
 });
 
+describe('answer_question with sync_first (#639)', () => {
+  const asking = async () => {
+    const ctx = await setup({ turn: async () => ({}) });
+    const w = worker(ctx, { pushed: true });
+    ctx.store.mutateItem(w.id, [{ set: { awaiting: 'question', awaiting_data: { questions: [{ question: 'Which atlas?' }] } } }], 'engine');
+    await ctx.engine.start();
+    return { ctx, ...w, answer: (syncFirst?: boolean) => (ctx.engine as any).orchestratorAnswers(w.id, { 'Which atlas?': 'the shared one' }, syncFirst) as Promise<string> };
+  };
+
+  it('rebases the branch onto what merged while the question sat open, then resumes the session with the answer; both are told', async () => {
+    const { ctx, id, answer } = await asking();
+    // Neither of the tools the wake used to name takes an item waiting on a question: each now names the one that does.
+    expect(await ctx.engine.syncWithBase(id, { by: 'orchestrator' })).toMatch(/awaiting question; answer that first \(answer_question with sync_first: true/);
+    expect(await (ctx.engine as any).orchestratorUnblocks(id, 'go on', true)).toMatch(/awaiting question; answer that instead: answer_question, with sync_first: true/);
+    const r = await answer(true);
+    expect(r).toMatch(/^answered; the session resumes with your answers; its branch was rebased onto origin\/trunk@f{7} first \(\w{7}, pushed with --force-with-lease\)$/);
+    await waitFor(() => ctx.prompts.some((p) => p.prompt.includes('A: the shared one')));
+    const turn = ctx.prompts.find((p) => p.prompt.includes('A: the shared one'))!;
+    expect(turn.prompt).toContain('planestro rebased your branch onto origin/trunk');
+    expect(turn.prompt).toContain('A: the shared one');
+    expect(turn.behind).toBe(0);
+    expect(ctx.store.requireItem(id).file.frontmatter.awaiting).toBeUndefined();
+  });
+
+  it('a rebase that cannot be done never keeps the answer from the session, and says it was not done', async () => {
+    const { ctx, id, answer } = await asking();
+    ctx.world.conflictArmed = true;
+    const r = await answer(true);
+    expect(r).toMatch(/^answered; the session resumes with your answers; its branch was NOT rebased first \(rebasing onto origin\/trunk conflicted in .*, and was aborted\)/);
+    await waitFor(() => ctx.prompts.some((p) => p.prompt.includes('A: the shared one')));
+    const turn = ctx.prompts.find((p) => p.prompt.includes('A: the shared one'))!;
+    expect(turn.prompt).toContain('planestro did not rebase your branch before this turn');
+    expect(turn.prompt).toContain('A: the shared one');
+    expect(ctx.store.requireItem(id).file.frontmatter.op_data?.rebase_continue).toBeUndefined();
+  });
+
+  it('without sync_first nothing is rebased, as before', async () => {
+    const { ctx, answer } = await asking();
+    expect(await answer()).toBe('answered; the session resumes with your answers');
+    await waitFor(() => ctx.prompts.some((p) => p.prompt.includes('A: the shared one')));
+    const turn = ctx.prompts.find((p) => p.prompt.includes('A: the shared one'))!;
+    expect(turn.prompt).not.toContain('rebase');
+    expect(turn.behind).toBe(1); // the session read the answer on the branch as it was
+  });
+
+  it('the decision_answered wake names answer_question, not unblock_item, when the item waits on a question', async () => {
+    const { ctx } = await asking();
+    const packet = (q: boolean) => (ctx.engine as any).orchestrator.decisionAnsweredPacket(q) as string;
+    expect(packet(true).split('\n')[0]).toMatch(/carry the answer out with answer_question \(unblock_item and sync_with_base are refused while it waits\); pass sync_first: true/);
+    expect(packet(false).split('\n')[0]).toContain('unblock_item with a message, answer_question');
+  });
+});
+
 describe('the conflict prompt and the worker rules agree (HH-532)', () => {
   const shipped = (name: string) => readFileSync(new URL(`../prompts/${name}.md`, import.meta.url), 'utf8');
   it('the conflict turn never asks for a fetch, a rebase of its own or a push; both runners\' rules leave the rebase to planestro', () => {

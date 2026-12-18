@@ -216,7 +216,7 @@ export class BaseSync {
       if (message && fm.blocked_reason !== 'sync_conflict') {
         // The rebase is tried first (#617): HH-1032 needed a dependency merged since its branch was cut, was resumed without it
         // and told it had it. The session resumes either way (#486), and is told which it was.
-        const pre = await this.syncBeforeReviewTurn(id, by);
+        const pre = await this.syncBeforeTurn(id, by);
         await this.ctx.unblock(id, `${pre.note}\n\n${message}`, by, { fresh });
         return `in review, so the session resumes with your message${fresh ? ' (a fresh session)' : ''}; ${pre.said}`;
       }
@@ -226,7 +226,7 @@ export class BaseSync {
     if (!epic && (!fm.worktree || !fm.branch)) return `not possible: ${id} has no worktree or branch yet`;
     const busy = this.ctx.busyWith(id); if (busy) return `not now: ${busy}`;
     if (fm.op) return `not now: ${id} is ${fm.op.replace(/_/g, ' ')}; let it finish first`;
-    if (fm.awaiting && fm.awaiting !== 'user') return `not now: ${id} is awaiting ${fm.awaiting.replace(/_/g, ' ')}; answer that first`;
+    if (fm.awaiting && fm.awaiting !== 'user') return `not now: ${id} is awaiting ${fm.awaiting.replace(/_/g, ' ')}; answer that first${by === 'orchestrator' && fm.awaiting === 'question' ? ' (answer_question with sync_first: true rebases its branch, then resumes its session with your answers)' : ''}`;
     if (opts.unblock && !fm.blocked && fm.awaiting !== 'user') return `nothing to unblock: ${id} is not blocked; sync it without unblocking`;
     if (fm.op_data?.rebase_continue) {
       if (!fm.blocked && fm.op_data?.pending_turn) return `not now: a rebase planestro left stopped at a conflict waits for ${id}'s session to resolve it`;
@@ -283,19 +283,23 @@ export class BaseSync {
   }
 
   /**
-   * unblock_item with sync_first and a message on a stopped pull request (#617): the worker branch is rebased onto its base
-   * before the session resumes, pushed with a lease as any pushed branch is. Whatever keeps it from that (a conflict, which
+   * unblock_item with sync_first and a message on a stopped pull request (#617), and answer_question with sync_first on an
+   * item waiting on its worker's question (#639): the worker branch is rebased onto its base before the session resumes,
+   * pushed with a lease as any pushed branch is. Whatever keeps it from that (a conflict, which
    * is aborted; uncommitted changes; a diverged remote; a held rebase) never keeps the message from the session: the
    * merge pipeline syncs the pull request after the turn, as before. `note` is for the session, `said` for whoever asked.
    */
-  private async syncBeforeReviewTurn(id: string, by: 'user' | 'orchestrator'): Promise<{ note: string; said: string }> {
+  async syncBeforeTurn(id: string, by: 'user' | 'orchestrator'): Promise<{ note: string; said: string }> {
     const item = this.ctx.store.requireItem(id);
     const fm = item.file.frontmatter;
-    const base = this.ctx.store.derived(item).base_branch;
+    const d = this.ctx.store.derived(item);
+    const base = d.base_branch;
     const not = (why: string): { note: string; said: string } => ({
       note: `planestro did not rebase your branch before this turn (${why}), so it may lack what has merged into ${base ?? 'its base'} since it was last synced; the merge pipeline rebases it after you commit. If the task needs work your branch does not have, report_blocked and say so: do not copy it in and do not rebase.`,
       said: `its branch was NOT rebased first (${why}), so it may lack what merged since it was last synced; the merge pipeline rebases its pull request once the session has committed`,
     });
+    if (this.ctx.guards.paused || this.ctx.guards.draining || this.ctx.stopping) return not(`automation is ${this.ctx.guards.paused ? 'paused' : 'stopping'}`);
+    if (fm.kind === 'epic' || d.flavor !== 'worker') return not('only a worker item\'s branch is rebased this way');
     if (!base) return not('the base branch cannot be resolved');
     if (!fm.worktree || !fm.branch) return not('it has no worktree or branch');
     if (this.ctx.busyWith(id) || fm.op) return not('a step is running on it');
