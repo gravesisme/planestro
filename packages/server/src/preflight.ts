@@ -5,6 +5,8 @@
  * Checks that reach the network (the remote's base branch, `gh auth status`) say so, and `--offline` skips them.
  * Each failure carries one concrete repair. The checks take an injectable environment, so tests run them with fakes.
  */
+import { claudeVersionIn, predatesMcpInitialize } from './engine/sessions/claudeBin.ts';
+import { MIN_CLAUDE_FOR_MCP_INITIALIZE } from './compat.ts';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -130,6 +132,9 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
     add(signed === 'yes' ? { id: runner, label, status: 'ok', detail: `${firstLine(v.stdout)}, signed in` }
       : signed === 'unknown' ? { id: runner, label, status: 'warn', detail: `${firstLine(v.stdout)}; could not tell whether it is signed in`, repair: runner === 'claude' ? 'run claude and /login if it asks' : 'codex login' }
       : { id: runner, label, status: 'fail', detail: `${firstLine(v.stdout)}, not signed in`, repair: runner === 'claude' ? 'run claude, then /login' : 'codex login' });
+    // A Claude Code named by claude_bin is the one sessions run, whatever its age: one older than the Agent SDK expects is said.
+    const named = runner === 'claude' && input.claudeBin ? claudeVersionIn(v.stdout) : undefined;
+    if (predatesMcpInitialize(named)) add({ id: 'claude_bin', label: 'claude_bin', status: 'warn', detail: `${input.claudeBin} is Claude Code ${named}, older than ${MIN_CLAUDE_FOR_MCP_INITIALIZE}: planestro hands it a model's MCP servers the old way, which the Agent SDK is dropping`, repair: 'update that Claude Code, or set claude_bin: bundled in planestro.local.yml' });
   }
 
   // Named accounts (#242): each home exists and is signed in

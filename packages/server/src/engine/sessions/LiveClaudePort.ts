@@ -52,7 +52,8 @@ export function claudeEnv(base: NodeJS.ProcessEnv, account?: AccountCredentials,
 }
 
 export class LiveClaudePort implements ClaudePort {
-  constructor(private readonly claudeBin?: string) {}
+  /** `legacyMcp`: the named Claude Code predates MCP servers in the initialize request (SDK 0.3.333's default), so they go on its command line. */
+  constructor(private readonly claudeBin?: string, private readonly legacyMcp = false) {}
 
   async runCustomTurn(o: CustomTurnOptions): Promise<TurnResult> {
     const result: TurnResult = { subtype: 'success', isError: false, costUsd: 0, numTurns: 0, text: '' };
@@ -80,7 +81,7 @@ export class LiveClaudePort implements ClaudePort {
         // Nor is the callback passed in that mode, so the SDK has nothing to warn is shadowed (#473).
         allowedTools: customAllowedTools(o),
         maxTurns: o.maxTurns, ...(o.maxBudgetUsd !== undefined ? { maxBudgetUsd: o.maxBudgetUsd } : {}), abortController,
-        ...(this.claudeBin ? { pathToClaudeCodeExecutable: this.claudeBin } : {}),
+        ...(this.claudeBin ? { pathToClaudeCodeExecutable: this.claudeBin, ...(this.legacyMcp ? { mcpServersDelivery: 'argv' as const } : {}) } : {}),
         env: claudeEnv(process.env, o.account),
         ...customCanUseTool(o.permissionMode, allow.whole),
       },
@@ -143,7 +144,7 @@ export class LiveClaudePort implements ClaudePort {
         mcpServers: { planestro, ...(o.mcpServers ?? {}) } as any, strictMcpConfig: true, settingSources: ['project'],
         allowedTools: allow.rules,
         additionalDirectories: o.extraDirs, maxBudgetUsd: o.maxBudgetUsd, abortController,
-        ...(this.claudeBin ? { pathToClaudeCodeExecutable: this.claudeBin } : {}),
+        ...(this.claudeBin ? { pathToClaudeCodeExecutable: this.claudeBin, ...(this.legacyMcp ? { mcpServersDelivery: 'argv' as const } : {}) } : {}),
         // secret_env's values (#501) on top of the login's environment; PINNED last, and the engine refuses the names planestro keeps.
         // PLANESTRO_ITEM (#544): a project's own tooling can tell a planestro worker's command from CI's or a person's.
         env: { ...claudeEnv(process.env, o.account), ...o.env, ...itemEnv(o.itemId), ...PINNED },

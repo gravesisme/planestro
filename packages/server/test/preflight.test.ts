@@ -48,6 +48,18 @@ const failing = (r: Awaited<ReturnType<typeof preflight>>) => r.checks.filter((c
 const check = (r: Awaited<ReturnType<typeof preflight>>, id: string) => r.checks.find((c) => c.id === id)!;
 
 describe('planestro check --preflight (#337)', () => {
+  it('a claude_bin older than the Agent SDK expects is a warning with its repair; the PATH one and a current one are not', async () => {
+    const old = fakeEnv({ '/opt/claude --version': { code: 0, stdout: '2.1.300 (Claude Code)' }, '/opt/claude auth status': { code: 0, stdout: '{"loggedIn": true}' } });
+    const r = await preflight(input({ claudeBin: '/opt/claude' }), old.env);
+    expect(check(r, 'claude_bin')).toMatchObject({ status: 'warn', repair: expect.stringContaining('claude_bin: bundled') });
+    expect(check(r, 'claude_bin').detail).toContain('Claude Code 2.1.300, older than 2.1.326');
+    expect(r.ok).toBe(true);
+    const cur = fakeEnv({ '/opt/claude --version': { code: 0, stdout: '2.1.353 (Claude Code)' }, '/opt/claude auth status': { code: 0, stdout: '{"loggedIn": true}' } });
+    expect(check(await preflight(input({ claudeBin: '/opt/claude' }), cur.env), 'claude_bin')).toBeUndefined();
+    // With no claude_bin the PATH's claude (2.1.300 here) is not what sessions run unless it is newer than the bundled one.
+    expect(check(await preflight(input(), fakeEnv().env), 'claude_bin')).toBeUndefined();
+  });
+
   it('a ready machine passes, and runs no session: only version and status commands', async () => {
     const { env, calls } = fakeEnv();
     const r = await preflight(input({ runners: ['claude', 'codex'] }), env);
