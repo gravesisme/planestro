@@ -29,6 +29,6 @@ export function makePorts(mode: 'live' | 'dry-run', log: (m: string) => void, st
     return { mode, git: new DryRunGitPort(world), gh: new DryRunGhPort(world), proc: new DryRunProcPort(world), agents: { claude: new DryRunClaudePort(world), codex: new DryRunCodexPort(world) } };
   }
   // Resolve the executable only when a Claude turn is actually selected.
-  const claude = () => { const resolved = resolveClaudeBin(store.local.claude_bin); log(`Claude sessions run ${resolved.why}`); return new LiveClaudePort(resolved.bin); };
+  const claude = () => { const resolved = resolveClaudeBin(store.local.claude_bin); log(`Claude sessions run ${resolved.why}`); return new LiveClaudePort(resolved.bin, resolved.legacyMcp); };
   return { mode, git: new LiveGitPort(), gh: new LiveGhPort(), proc: new LiveProcPort(), agents: { claude: { runTurn: (o) => claude().runTurn(o), runCustomTurn: (o) => claude().runCustomTurn(o) }, codex: new LiveCodexPort(store.local.codex_bin, [], () => store.config.codex_env_passthrough) } };
 }
