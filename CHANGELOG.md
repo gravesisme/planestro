@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.5.0 — 2027-01-01
+
+### Fixed
+
+- A branch or item name that starts with `hold-` is no longer read as a merge hold the plan states (#631): the pull
+  request was held for a hold nobody asked for.
+- An answer to a worker's parked question can rebase its branch first (#639): `answer_question` takes `sync_first`, and
+  the wake that follows your answer names it for a parked question instead of `unblock_item`, which refuses an item that
+  is not blocked. The answer reaches the session whether or not the rebase went through.
+- An evaluator warning now reaches someone before the merge (#634). A `warn` finding wakes the orchestrator once per
+  check, as a `problem` does (`evaluator.wake_on_warn`, on by default; `info` never wakes). Warnings and problems still
+  standing when a pull request merges are said in the item's Activity, journaled, handed to the orchestrator with the
+  merge, and stay listed on the finished item. The evaluator no longer reports what a CI check decides, and a value, check
+  or file the plan said stays that the diff changes or removes is a `problem`. Nothing waits for any of it: the evaluator
+  is still advisory.
+- A `claude_bin` older than Claude Code 2.1.326 keeps its MCP servers under the current Agent SDK (#646): planestro reads
+  the binary's version and hands the servers over the way that version expects, and `planestro check --preflight` says
+  so with the repair (update it, or set `claude_bin: bundled`).
+- A board card for a blocked item the orchestrator turned into a decision is amber, not red (#626): red now means a stop
+  nobody has turned into a question.
+
+### Added
+
+- A held pull request says what it asks of you (#623): a **Your review** card leads the quick view and the item page with
+  the hold's reason, your last note, the worker's summary, the parts still open and the hand-off's pictures, with
+  **Approve & merge** and **Send back** on it.
+- A hand-off that asks you to choose carries the choice (#624): the worker's `report_done` takes `ask` (a question and 2
+  to 6 options, each with the pictures that show it), shown as choice cards on the review. When a held hand-off reads as
+  a choice with none filed, the orchestrator may file one from the item's attachments. Only you pick; the pick goes to
+  the session as a message and the pull request stays held. A Codex exec worker files one in its final message (#627),
+  and with `operator_mcp.allow_card_actions` a supervising session can relay your pick with `answer_review_choice`
+  (#628).
+- An allow rule the orchestrator keeps granting is offered to you once, as a question (#622): when a kind of command's
+  worktree rule would have saved several permission parks, none of its kind was ever denied and it does not install,
+  remove or edit, the question's **Add this rule** adds it from the machine running planestro. It is never added
+  otherwise.
+- Operator MCP: a supervising session can read and edit release pages (#640). `list_releases` and `get_release` read
+  them; `edit_release` (with `operator_mcp.allow_writes`) replaces sections by name; marking one released or cancelled
+  also needs `allow_decisions` and your word. The release page lists its recent changes and who made them.
+- What planestro works with is said before you start (#636, #637): git, GitHub on github.com and GitHub Actions. The
+  README has a "What it works with" section, `planestro init` and `planestro check --preflight` say when a project's
+  remote is another host, and the host's name and addresses are built in one place for a later one to be added.
+
+### Changed
+
+- Dependencies (#614, #646): the Claude Agent SDK is 0.3.336, with Hono, `ws`, Vite, Vitest and Playwright at their
+  current minor versions; this clears the `ws`, `@hono/node-server` and `cross-spawn` advisories.
+
 ## 1.4.0 — 2026-12-07
 
 ### Fixed
