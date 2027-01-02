@@ -4,7 +4,8 @@
 
 **Your backlog, shipped by agents — with you at the decision points.**
 Local-first planning and agent orchestration for a solo developer: a web app,
-an API, anything that lives in a git repository with CI. Write an item in
+an API, anything that lives in a git repository on GitHub with GitHub Actions
+for CI ([what it works with](#what-it-works-with)). Write an item in
 markdown; [Claude Code](https://claude.com/claude-code) or Codex plans it; Claude Code or
 the [Codex CLI](https://developers.openai.com/codex/cli) implements it; planestro
 does everything mechanical in between.
@@ -168,6 +169,21 @@ implements and orchestrates, with no Claude installed
 ([Codex-only setup](docs/switching-providers.md#codex-only-setup)). Mixing both, item by item,
 is set up later in Settings → Models.
 
+### What it works with
+
+| | Supported | Not supported |
+|---|---|---|
+| Version control | git | anything else |
+| Code host | GitHub (github.com) | GitLab, Bitbucket, GitHub Enterprise Server |
+| CI | GitHub Actions; a local check command stands in when Actions cannot run (`ci.mode: github-or-local`) | other CI services |
+| Agents | Claude Code, the Codex CLI | other agent CLIs |
+
+Your code has to be a repository on github.com: planestro opens, reads and merges
+pull requests and reads CI runs there, through the GitHub CLI. Planning, the board
+and the sample need none of it, but a real item stops before its pull request
+anywhere else. `init` says so when your `origin` is on another host, and `check
+--preflight` fails on it.
+
 Requirements: Node 24, git (with a `user.name` and `user.email`), the GitHub CLI
 (`gh`, authenticated), and an agent CLI for each runner your models use: Claude
 Code (`claude`, logged in), the Codex CLI (`codex`, logged in), or both. `check
@@ -265,6 +281,9 @@ in:
   was done with.
 - `list_questions`: the orchestrator's question cards for the user (`Q-<n>`),
   open ones by default, each with its summary, recommendation and thread.
+- `list_releases` and `get_release`: the release pages; one in full lists every
+  section with its text, its character count, its limit and whether it carries
+  forward.
 - `create_item`, `edit_item`, `attach_file` and `mark_note`: with `operator_mcp.allow_writes:
   true` in `planestro.yml` (off by default). `create_item` files a new item
   (title, description, kind, category, priority, attachments) to Not yet submitted, marked
@@ -272,6 +291,10 @@ in:
   priority, release, epic, dependencies, Description or Notes; `attach_file`
   puts files on an existing item; `mark_note` records the issues a note became,
   or handled with none. None of them starts, holds or merges work.
+  `edit_release`, under the same opt-in, sets a release's title, date, tag and the
+  text of any section by name, each replaced whole; a text over its section's limit
+  is refused. Marking a release released or cancelled also needs
+  `operator_mcp.allow_decisions` and your own words.
   With `operator_mcp.allow_models: true` (its own opt-in, off by default),
   `create_item` and `edit_item` also take `planner` and `implementer`: a model
   the project defines, changed as the item's model picker does. Off, a call
@@ -290,14 +313,15 @@ in:
   `answer_question_card` (the user's answer to a question card `Q-<n>`: posted
   in its thread, which wakes the orchestrator, or with `close` recorded as its
   resolution), `answer_decision` (an option's label and/or words),
-  `answer_audition` (the user's picks per role), `decide_permission` (deny; allow once only with
+  `answer_audition` (the user's picks per role), `answer_review_choice` (the user's pick
+  between the options a held review asks them to choose from), `decide_permission` (deny; allow once only with
   `operator_mcp.allow_permissions`, never an allow rule), `sync_item`,
   `rerun_ci` and `file_note` (a note filed as an issue in
   `feedback.issue_repo`). Each takes the engine path the board's button does,
   and its Activity line says `[operator]`, not `[user]`.
-  A card option that carries an action (file an item, submit one) and an
-  audition's picks are the user's own taps: `answer_decision` and
-  `answer_audition` take them only with `operator_mcp.allow_card_actions: true`
+  A card option that carries an action (file an item, submit one), an
+  audition's picks and the pick on a review's choice cards are the user's own taps: `answer_decision`,
+  `answer_audition` and `answer_review_choice` take them only with `operator_mcp.allow_card_actions: true`
   (its own opt-in, off by default), for a session relaying the user's word, which each requires in `word`.
   planestro then performs the card's action exactly as the tap would, with the
   tap's refusals. Off, the refusal says where the setting is.

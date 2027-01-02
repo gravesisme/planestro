@@ -28,4 +28,18 @@ describe('a card on the board (#406)', () => {
     expect(screen.queryByRole('button', { name: /running|planning/ })).toBeNull();
     expect(screen.getByText(/waiting/)).toBeTruthy();
   });
+
+  it('is red only for a stop nobody has turned into a question: under a decision card it is a wait', () => {
+    const stopped = item('TP-3', { status: 'IN_PROGRESS', blocked: true, blocked_reason: 'agent_blocked' }, { needs_you: true });
+    const asked = item('TP-4', { status: 'IN_PROGRESS', blocked: true, blocked_reason: 'agent_blocked', awaiting: 'user', awaiting_data: { decision: { question: 'Which way?', options: [{ label: 'A' }, { label: 'B' }] } } }, { needs_you: true });
+    useStore.setState({ state: state([stopped, asked]), lastOutput: {} });
+    const { container } = render(<MemoryRouter><ItemCard item={stopped} /><ItemCard item={asked} /></MemoryRouter>);
+    const [a, b] = [...container.querySelectorAll('.card')];
+    expect(a.classList.contains('blocked')).toBe(true);
+    expect(a.querySelector('.tag.hot')?.textContent).toBe('BLOCKED: agent_blocked');
+    expect(b.classList.contains('needs')).toBe(true);
+    expect(b.classList.contains('blocked')).toBe(false);
+    expect(b.querySelector('.tag.wait')?.textContent).toBe('decision needed');
+    expect(b.querySelector('.tag.hot')).toBeNull();
+  });
 });

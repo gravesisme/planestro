@@ -33,7 +33,8 @@ const PATTERNS: { re: RegExp; reason: 'tail' | 'label' | 'whole' }[] = [
   { re: /\bskip_merge\b[^.\n]{0,40}?\b(until|till|pending)\b/i, reason: 'tail' },
   // a sentence that opens with it: "Held until the store listing is approved."
   { re: new RegExp(`^(?:held|on\\s+hold)\\s+(${UNTIL})\\b`, 'i'), reason: 'tail' },
-  { re: /^(?:merge\s+hold|hold)\s*[:—-]\s*(\S)/i, reason: 'label' },
+  // a label: a colon or a dash set off as one. A hyphen inside a word is a name ("hold-off-the-horde.png", #631)
+  { re: /^(?:merge\s+hold|hold)(?:\s*[:—]|\s+[–-]\s)\s*(\S)/i, reason: 'label' },
   // "needs the designer's sign-off before merging": a need, someone's say-so, and the merge
   { re: /^(?=.*\b(?:needs?|requires?|must\s+have|wait(?:s|ing)?\s+for|(?:is|are)\s+(?:needed|required))\b)(?=.*\b(?:review|sign[- ]?off|approval|go-ahead)\b).*\b(before)\s+(?:merging|(?:it|this|the\s+(?:PR|pull\s+request))\s+(?:is\s+)?merge[sd]?|the\s+merge)(?=\s*(?:$|[.,;:!?)]))/i, reason: 'whole' },
 ];

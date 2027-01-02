@@ -48,6 +48,18 @@ const failing = (r: Awaited<ReturnType<typeof preflight>>) => r.checks.filter((c
 const check = (r: Awaited<ReturnType<typeof preflight>>, id: string) => r.checks.find((c) => c.id === id)!;
 
 describe('planestro check --preflight (#337)', () => {
+  it('a claude_bin older than the Agent SDK expects is a warning with its repair; the PATH one and a current one are not', async () => {
+    const old = fakeEnv({ '/opt/claude --version': { code: 0, stdout: '2.1.300 (Claude Code)' }, '/opt/claude auth status': { code: 0, stdout: '{"loggedIn": true}' } });
+    const r = await preflight(input({ claudeBin: '/opt/claude' }), old.env);
+    expect(check(r, 'claude_bin')).toMatchObject({ status: 'warn', repair: expect.stringContaining('claude_bin: bundled') });
+    expect(check(r, 'claude_bin').detail).toContain('Claude Code 2.1.300, older than 2.1.326');
+    expect(r.ok).toBe(true);
+    const cur = fakeEnv({ '/opt/claude --version': { code: 0, stdout: '2.1.353 (Claude Code)' }, '/opt/claude auth status': { code: 0, stdout: '{"loggedIn": true}' } });
+    expect(check(await preflight(input({ claudeBin: '/opt/claude' }), cur.env), 'claude_bin')).toBeUndefined();
+    // With no claude_bin the PATH's claude (2.1.300 here) is not what sessions run unless it is newer than the bundled one.
+    expect(check(await preflight(input(), fakeEnv().env), 'claude_bin')).toBeUndefined();
+  });
+
   it('a ready machine passes, and runs no session: only version and status commands', async () => {
     const { env, calls } = fakeEnv();
     const r = await preflight(input({ runners: ['claude', 'codex'] }), env);
@@ -57,6 +69,20 @@ describe('planestro check --preflight (#337)', () => {
     expect(formatPreflight(r).at(-1)).toBe('ready');
     // Nothing that could start a model: only --version, auth/login status, git reads, gh auth status.
     for (const c of calls) expect(c).toMatch(/^(git (--version|config|rev-parse|remote|ls-remote)|gh (--version|auth status)|claude (--version|auth status)|codex (--version|login status))/);
+  });
+
+  it('a project with no GitHub repository fails up front, naming the host origin is on and what is supported', async () => {
+    const elsewhere = await preflight(input({ github: undefined }), fakeEnv({ 'git remote get-url origin': { code: 0, stdout: 'https://ada:s3cret@gitlab.com/acme/repo.git' } }).env);
+    expect(failing(elsewhere)).toEqual(['code_host']);
+    expect(check(elsewhere, 'code_host').detail).toMatch(/origin is on gitlab\.com, not github\.com: .*GitHub Actions.*GitLab, Bitbucket and GitHub Enterprise Server are not supported/);
+    expect(JSON.stringify(elsewhere)).not.toContain('s3cret');
+    expect(elsewhere.checks.some((c) => c.id === 'gh')).toBe(false); // nothing to sign in to
+    // On GitHub but never written down: the repair is the one line to add.
+    const unset = await preflight(input({ github: undefined }), fakeEnv().env);
+    expect(check(unset, 'code_host')).toMatchObject({ status: 'fail', repair: expect.stringContaining('code_repo.github: acme/repo') });
+    // No remote at all: both are said.
+    const bare = await preflight(input({ github: undefined }), fakeEnv({ 'git remote get-url origin': { code: 2 } }).env);
+    expect(failing(bare)).toEqual(['code_remote', 'code_host']);
   });
 
   const cases: [string, Record<string, Reply>, Parameters<typeof fakeEnv>[1], Partial<PreflightInput>, string, RegExp][] = [

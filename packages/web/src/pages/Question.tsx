@@ -57,7 +57,13 @@ export function QuestionPage() {
         {q.recommendation.trim() && <div className="q-recommendation">
           <div className="decision-kicker">Recommendation</div>
           <Markdown text={q.recommendation} />
-          {open && orchestrated && <button className="primary" disabled={sending || q.pending} aria-busy={busy === 'accept' || undefined} title="Tells the orchestrator in the thread below that you accept it; it carries it out and closes the question"
+          {open && q.offer_rule && <div className="row">
+            <button className="primary" disabled={sending} aria-busy={busy === 'add-rule' || undefined} title={`Adds ${q.offer_rule} to the commands workers may always run, and closes this question`}
+              onClick={() => update('add-rule', () => api.addOfferedRule(q.id))}>{label('add-rule', 'Add this rule', 'Adding…')}</button>
+            <button disabled={sending} aria-busy={busy === 'keep-asking' || undefined} title="Workers keep asking for this kind of command; planestro does not offer the rule again"
+              onClick={() => update('keep-asking', () => api.resolveQuestion(q.id, 'withdrawn', 'kept asking: the rule was not added'))}>{label('keep-asking', 'Keep asking', 'Closing…')}</button>
+          </div>}
+          {open && orchestrated && !q.offer_rule && <button className="primary" disabled={sending || q.pending} aria-busy={busy === 'accept' || undefined} title="Tells the orchestrator in the thread below that you accept it; it carries it out and closes the question"
             onClick={() => send('accept', `I accept your recommendation:\n\n${q.recommendation.trim()}`)}>{label('accept', 'Accept recommendation', 'Sending…')}</button>}
         </div>}
         <div className="row q-controls">

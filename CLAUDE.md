@@ -37,6 +37,11 @@ Evaluate every change against these; they are the architecture.
 5. **Project-neutral.** planestro manages a *Project* (`{name, id_prefix,
    code_repo, data_dir}`). Nothing in config, storage or prompts is specific
    to one repo; project rules come from that repo's own CLAUDE.md/AGENTS.md.
+   What it works with is named once (`shared/src/codeHost.ts`: git, GitHub on github.com, GitHub Actions) and said by
+   `init` and `check --preflight` (`code_host`) before an item is spent finding out. Its addresses are built there too
+   (`codeHostUrl`, `GITHUB_HOST`): no other source file spells the host, and a test greps for it. A new code host or CI service
+   changes that list, the README's "What it works with", Getting started and planestro.com in the same change; a test
+   holds the two pages to the list.
 6. **Dry-run and the big red lever.** `engine.mode: live | dry-run` (ports log
    `Would …` instead of acting) and a global AUTOMATION PAUSED toggle that
    stops admissions, merge-queue jobs, orchestrator wakes and auto-sends after
@@ -73,8 +78,9 @@ Between turns the same sync runs on demand (`Engine.syncWithBase`: the item's
 `sync_first`, `resume_after`, and plan approval before the implement turn
 starts unless `sync_first: false`, #217): never while a turn or op is live, pushed
 only if the branch is already on the remote, and a conflict goes to the session.
-In review, `unblock_item` with `sync_first` and a message rebases first when it can (`syncBeforeReviewTurn`, #617); a conflict there is
+In review, `unblock_item` with `sync_first` and a message rebases first when it can (`syncBeforeTurn`, #617); a conflict there is
 aborted and the session resumes with the message either way, told whether its branch was rebased.
+`answer_question` with `sync_first` does the same for an item waiting on its worker's question (`syncBeforeTurn`, #639): the answer reaches the session either way.
 A worker's rebase conflict is never the worker's integration step (HH-532): planestro leaves the rebase stopped at it
 (`op_data.rebase_continue`), the session edits only the conflicted files, and planestro continues the rebase, checks it
 (finished, clean, contains `origin/<base>`) and pushes it, or aborts it back to the old head and blocks `sync_conflict`;
@@ -171,9 +177,12 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   (#577, off by default, read per call, written by no tool): `answer_decision` picks an option that carries an action through
   `Triage.answerDecision` itself, only with the user's `word` (its own field, written to Activity and the journal, never part
   of the answer; `actionRefusal` at the tap; a discard or close also needs `allow_decisions`, a remote branch's deletion stays
-  on the board), and `answer_audition` relays the picks through `Engine.respond`. `answer_question_card` (with `allow_actions`)
+  on the board), and `answer_audition` relays the picks through `Engine.respond`; `answer_review_choice` (#628) relays the pick on a review's
+  choice cards through `Engine.pickReviewChoice`, with the user's `word`, and the hold stays. `answer_question_card` (with `allow_actions`)
   posts the user's answer in a `Q-<n>` thread as a `user` line that says it was relayed, waking `question_message`, or
-  resolves it with `close`. `allow_models` lets `create_item` / `edit_item` set an item's planner and implementer.
+  resolves it with `close`. Release pages are read with `list_releases` / `get_release` and edited with `edit_release` (#640,
+  `allow_writes`): sections by name, whole, refused over `max_chars`; `released` / `cancelled` need `allow_decisions` and the
+  user's `word`. `release.updated` carries who (`operator`), and the page lists it (`releaseChanges`, Recent changes). `allow_models` lets `create_item` / `edit_item` set an item's planner and implementer.
 - **Undo last turn** (#234): each worker implement/fix turn is bracketed by checkpoints of its worktree, read through a
   temporary index (the index's tree, every file git does not ignore, HEAD and the index kept as parents) under
   `refs/planestro/checkpoints/<item>/<n>/{before,after}`; refs are only added. The user's Undo (never an orchestrator tool)
@@ -191,11 +200,19 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   it never goes to triage, and only the user's picks resume the worker. A role needs `pick` takes (#318): the user keeps
   up to that many and regenerates the rest (note optional); the worker re-auditions with them in `kept` (locked, still
   served) until every role is filled. The #207 shape (`{take}` / `{regenerate}`, `allow_regenerate`) still reads.
-  A Codex exec worker (no planestro tools) carries `attach` and `audition` in its final message, applied through the same tools (#491).
+  A Codex exec worker (no planestro tools) carries `attach` and `audition` in its final message, applied through the same tools (#491),
+  and a hand-off's `ask` the same way (#627).
 - A worker's hand-off for review (#355, #372) is `review_handoff` (operational): at `report_done`, the managed
   pictures attached since the previous one (`attached`) and its advisory `flags` (`{path, cell?, reason, severity?}`,
   also added by `add_note`). The item page shows them first (flagged first, compare pairs grouped by name); flags never
   touch approval, holds or the merge. A picture may be `attachments.image_max_bytes` (`managedLimit`).
+- A held pull request says what it asks on the **review brief** (`reviewBriefOf`, the quick view and the item page): the hold's
+  reason, the user's last note, the worker's summary, the open parts, the hand-off's pictures. A hand-off that asks the user to
+  choose carries the choice (#624, `review_handoff.ask`): `report_done`'s `ask` (a question, 2 to 6 options, each with the worktree
+  pictures that show it, attached with the report), shown as choice cards. A held hand-off that reads as a choice with none filed
+  (`unfiledChoiceOf`: code) is shown to the orchestrator once (`pr_opened`, `handoff_choice`), whose `ask_review_choice` files one
+  from the item's attachments (`by: orchestrator`, no actions, never over the worker's own). A pick is the user's only
+  (`Engine.pickReviewChoice`; no worker or orchestrator tool makes it): delivered to the session as a message, then recorded (`ask.picked`); the hold stays.
 - The advisory evaluator (#569, `evaluator`, off by default; an item's authoritative `evaluate` overrides it) reads an item
   in review's Description, Plan and `origin/<base>...<branch>` diff while CI is awaited and files `by: evaluator` flags
   (`path` optional) on `review_handoff`, kept across the worker's next report. Advisory only: nothing it writes is read by
@@ -208,7 +225,8 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   `plan_approved_at` (`decidedSince`, #610: the user's and the orchestrator's decisions, messages, answers and unblock
   instructions, newest kept), and a later decision replaces the plan; while a message or `pending_turn` waits it does not look. One capped custom turn on `evaluator.model` (else the
   orchestrator's), Read/Grep/Glob and `report_evaluation` only, no `secret_env`; journaled `evaluation` and one `usage.turn`
-  (role `evaluator`, stage `evaluation`), never the item's totals. `wake_on_problem` (on by default) wakes `evaluation_flagged` once.
+  (role `evaluator`, stage `evaluation`), never the item's totals. `wake_on_problem` and `wake_on_warn` (both on by default) wake `evaluation_flagged` once per look, never for `info` (#634);
+  warnings and problems standing at a merge are said in Activity, journaled (`evaluation.standing`) and handed over with `pr_merged`.
 - An item that returns to QUEUED after an icebox/backlog round-trip reuses the
   worktree it already has; setup hooks are not re-run.
 - A hold (`skip_merge`) carries its reason in `hold_reason`, which lasts exactly as long as the
@@ -322,6 +340,10 @@ Ref-updating git (fetch, push, worktree add) runs one at a time (`refLocked` in
   one a past approval would have hit) and drift over the journal's `tools.ran` (one per Claude worker turn: what ran
   without a park): allow rules nothing matched, approvals rising. Neither is applied. A delegated permission request
   carries the earlier rulings on its kind of command and the `permission-rubric` partial.
+  One rule is offered to the user by itself (#622, `ruleOffer.ts`): when the orchestrator allows a Bash request and that kind of
+  command's worktree rule would have saved `RULE_OFFER_AFTER` parks, with no request of its kind ever denied and never for what
+  installs, removes or edits, planestro asks once in a question (`permission.rule_offered` is the memory; no item, no wake).
+  The page's **Add this rule** is the user's Settings write, from this machine only; it is never applied otherwise.
   Beside them stand planestro's own built-in readers (`BASE_ALLOWED`, after every deny): what only reads, every path it
   names in the worktree or a scratch folder. That covers Read/Grep/Glob there (symlinks followed, the main checkout still
   asks) and a `sed` or `awk` whose script only prints (`filterAt`: no `w`/`e`/`r`, no `system`/`getline`/`|`/`print >`) (#503).

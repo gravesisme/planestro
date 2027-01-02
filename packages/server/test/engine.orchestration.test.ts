@@ -201,14 +201,14 @@ describe('plan approval delegated to the orchestrator', () => {
 
 describe('permission requests delegated to the orchestrator', () => {
   /** A worker that asks for `node -e 1` on its first implement turn (and on every turn while `again` says so), then reports done. */
-  function world(decide: (t: (n: string) => { handler(a: Record<string, unknown>): Promise<unknown> }, prompt: string) => Promise<void>, opts: { again?: () => boolean } = {}) {
+  function world(decide: (t: (n: string) => { handler(a: Record<string, unknown>): Promise<unknown> }, prompt: string) => Promise<void>, opts: { again?: () => boolean; command?: string } = {}) {
     const seen = { prompts: [] as string[], oneShots: 0, implementPrompts: [] as string[] };
     const claude = () => ({
       async runTurn(o: TurnOptions): Promise<TurnResult> {
         const ok = { sessionId: 's', subtype: 'success', isError: false, costUsd: 0, numTurns: 1, text: '' };
         if (o.phase === 'plan') { await o.tools.submit_plan('# p'); return { ...ok, planSubmitted: '# p' }; }
         seen.implementPrompts.push(o.prompt);
-        if (seen.implementPrompts.length === 1 || opts.again?.()) { expect((await o.onPermission({ tool: 'Bash', input: { command: 'node -e 1', description: 'try it' } })).action).toBe('park'); return { ...ok, parked: 'permission' as const }; }
+        if (seen.implementPrompts.length === 1 || opts.again?.()) { expect((await o.onPermission({ tool: 'Bash', input: { command: opts.command ?? 'node -e 1', description: 'try it' } })).action).toBe('park'); return { ...ok, parked: 'permission' as const }; }
         await o.tools.report_done('did it');
         return { ...ok, done: 'did it', ran: [{ tool: 'Bash', command: 'npm test', n: 2 }] };
       },
@@ -248,6 +248,21 @@ describe('permission requests delegated to the orchestrator', () => {
     expect(w.seen.prompts[0]).toContain('Ruling rubric');
     // #203: what the turn ran without a park is journaled once per turn, for drift
     expect(ctx.store.journal.read({ item: ctx.id, type: 'tools.ran' }).map((e) => e.data?.ran)).toEqual([[{ tool: 'Bash', command: 'npm test', n: 2 }]]);
+  });
+
+  it('the fifth time it allows one kind of command, you are asked once whether to add the rule (#622)', async () => {
+    const w = world(async (t, prompt) => {
+      // four earlier requests of the kind, each allowed once
+      for (let i = 0; i < 4; i++) store!.journal.append({ type: 'permission.answered', item: 'TP-1', actor: 'orchestrator', data: { park: `old-${i}`, by: 'orchestrator', decision: 'allow', waited_ms: 1, tool: 'Bash', command: `blender --background take${i}.blend` } });
+      await t('decide_permission').handler({ id: 'TP-1', request: requestOf(prompt), decision: 'allow', reason: 'a render inside the worktree' });
+    }, { command: 'blender --background take4.blend' });
+    const ctx = await begin(w.claude);
+    await waitFor(() => status(ctx.store, ctx.id) === 'FINISHED', 8000);
+    const asked = ctx.store.listQuestions({ status: 'open' });
+    expect(asked.map((q) => q.file.frontmatter.headline)).toEqual(['Let workers run blender inside their worktree without asking?']);
+    expect(asked[0].file.frontmatter.item).toBeUndefined(); // the rule is the project's: the item finishing does not answer it
+    expect(ctx.store.journal.read({ type: 'permission.rule_offered' }).map((e) => e.data)).toEqual([{ rule: 'Bash(blender *)@worktree', shape: 'blender', question: asked[0].id, approvals: 5, items: 1 }]);
+    expect(ctx.store.config.permissions.allow).not.toContain('Bash(blender *)@worktree'); // offered, never applied
   });
 
   it('a ruling binds to the request it was judged on: one parked over it is refused, then decided by its own id (#342)', async () => {

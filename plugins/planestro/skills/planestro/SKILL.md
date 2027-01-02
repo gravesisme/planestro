@@ -64,6 +64,7 @@ connected.
 reorder, unblock, message a session, approve a plan, answer a question card, …) is a `planestro` MCP tool call: `create_item`
 then `submit_item` for "file it and queue it", `move_item` with `icebox` / `backlog` / `top` / … for
 moves; `list_questions` then `answer_question_card` for the user's answer to a question card (`Q-<n>`);
+`get_release` then `edit_release` for a release page's fields and sections (each section replaced whole, kept within its limit);
 `answer_decision` for a decision card and `answer_audition` for an audition's picks, each only with the
 user's own words for that card. Each tool appears only when its opt-in is on in the project's `planestro.yml`
 (`operator_mcp.allow_writes`, `allow_submit`, `allow_actions`, `allow_decisions`), and the server's

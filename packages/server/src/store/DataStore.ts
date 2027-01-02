@@ -16,6 +16,7 @@ import { planReviewByDefault,
   type Config, type LocalConfig, type ServerEvent, type ActivityActor,
   joinLines,
   managedLimit,
+  codeHostUrl,
 } from '@planestro/shared';
 import { atomicWrite, cleanStaleTemps } from './atomicWrite.ts';
 import { managedAttachmentPath, managedAttachmentParts } from './managedAttachments.ts';
@@ -722,7 +723,8 @@ export class DataStore {
     fm.updated_at = isoLocal();
     const stored = this.writeRelease(file);
     if (next !== version) { unlinkSync(current.path); this.releases.delete(version); }
-    this.journal.append({ type: 'release.updated', actor, data: { version: next, ...(next !== version ? { was: version } : {}), fields: Object.keys(f), sections: Object.keys(change.sections ?? {}) } });
+    // Who it was, as an item's Activity would say it (#640): an operator MCP edit reads `operator`, so a page that changed under the user is explained.
+    this.journal.append({ type: 'release.updated', actor: attributed(actor === 'engine' ? 'app' : actor), data: { version: next, ...(next !== version ? { was: version } : {}), fields: Object.keys(f), sections: Object.keys(change.sections ?? {}) } });
     this.emit({ type: 'release.updated', version: next });
     if (said.length) {
       this.cancelCommit(`release:${version}`); // the pending text edit rides along in this commit
@@ -934,7 +936,7 @@ export class DataStore {
       base.attachments = fm.attachments.map((a) => `${this.attachmentAbsPath(a)} (${a.kind})`).join('\n') || '(none)';
       base.attachments_dir = join(this.attachmentsDir, fm.id);
       base.dependencies = { delivered: this.deliveredText(fm.depends_on) };
-      if (fm.pr) base.pr = { number: fm.pr, url: this.config.code_repo.github ? `https://github.com/${this.config.code_repo.github}/pull/${fm.pr}` : String(fm.pr) };
+      if (fm.pr) base.pr = { number: fm.pr, url: this.config.code_repo.github ? codeHostUrl.pr(this.config.code_repo.github, fm.pr) : String(fm.pr) };
     }
     return { ...base, ...extra };
   }

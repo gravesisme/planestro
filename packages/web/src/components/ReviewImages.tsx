@@ -99,16 +99,10 @@ export function ImageZoom({ src, onClose }: { src: string; onClose: () => void }
   );
 }
 
-/**
- * What a hold or a review asks a person to look at, first (#355, #372): the latest hand-off's attached pictures (a
- * worker's captures, contact sheets, before/after pairs side by side) as large thumbnails above the changed-file list,
- * each opening full size. Pictures the worker flagged come first under "Needs a look", boxed, with the reason; flags
- * are advisory and change nothing about approval or the merge. The Attachments section keeps the full list.
- */
-export function ReviewGallery({ item }: { item: ItemView }) {
+/** The gallery's pictures themselves: the flagged ones first under "Needs a look", then the rest, each opening full size. */
+export function GalleryPictures({ item }: { item: ItemView }) {
   const [zoom, setZoom] = useState<string | null>(null);
-  if (!showsReviewImages(item)) return null;
-  const { images, latest } = galleryImagesOf(item);
+  const { images } = galleryImagesOf(item);
   const flags = reviewFlagsOf(item);
   const own = (a: Attachment) => flagsFor(flags, { path: a.path, attachment: true });
   // A flagged picture brings its whole compare group up with it: the before beside the after it is judged against.
@@ -130,13 +124,8 @@ export function ReviewGallery({ item }: { item: ItemView }) {
       </figure>
     );
   };
-  const n = images.length;
   return (
-    <div className="section" id="images" data-nav={`${latest ? 'Latest hand-off' : 'Images to review'} · ${n}${flags.length ? ` · ${flags.length} flagged` : ''}`}>
-      <h2>
-        <span>{latest ? 'Latest hand-off' : 'Images to review'} · {n}{flags.length > 0 && <span className="flag-count"> · {flags.length} flagged</span>}</span>
-        <span className="small muted" style={{ textTransform: 'none', letterSpacing: 0 }}>{latest ? 'earlier pictures are under Attachments · ' : 'newest first · '}click to zoom</span>
-      </h2>
+    <>
       {(flagged.length > 0 || loose.length > 0) && (
         <div className="needs-look">
           <h3 className="small">Needs a look <span className="muted">· the worker's flags, advisory: they never hold the merge</span></h3>
@@ -146,6 +135,28 @@ export function ReviewGallery({ item }: { item: ItemView }) {
       )}
       {rest.length > 0 && <div className="review-gallery">{rest.map(group)}</div>}
       {zoom && <ImageZoom src={zoom} onClose={() => setZoom(null)} />}
+    </>
+  );
+}
+
+/**
+ * What a hold or a review asks a person to look at, first (#355, #372): the latest hand-off's attached pictures (a
+ * worker's captures, contact sheets, before/after pairs side by side) as large thumbnails above the changed-file list,
+ * each opening full size. Pictures the worker flagged come first under "Needs a look", boxed, with the reason; flags
+ * are advisory and change nothing about approval or the merge. The Attachments section keeps the full list.
+ */
+export function ReviewGallery({ item }: { item: ItemView }) {
+  if (!showsReviewImages(item)) return null;
+  const { images, latest } = galleryImagesOf(item);
+  const flags = reviewFlagsOf(item);
+  const n = images.length;
+  return (
+    <div className="section" id="images" data-nav={`${latest ? 'Latest hand-off' : 'Images to review'} · ${n}${flags.length ? ` · ${flags.length} flagged` : ''}`}>
+      <h2>
+        <span>{latest ? 'Latest hand-off' : 'Images to review'} · {n}{flags.length > 0 && <span className="flag-count"> · {flags.length} flagged</span>}</span>
+        <span className="small muted" style={{ textTransform: 'none', letterSpacing: 0 }}>{latest ? 'earlier pictures are under Attachments · ' : 'newest first · '}click to zoom</span>
+      </h2>
+      <GalleryPictures item={item} />
     </div>
   );
 }

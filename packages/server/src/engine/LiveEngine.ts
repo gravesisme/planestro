@@ -2,12 +2,14 @@ import { isOAuth, signInNeeded } from '../mcpOAuth.ts';
 import { closesLine } from './issueImport.ts';
 import { itemModelSwitchOps } from '../providerSwitch.ts';
 import { join, relative, isAbsolute, extname, basename, matchesGlob } from 'node:path';
-import { DEBUG_MARKER, debugMarkerRefusal, Audition, AuditionPicks, auditionPicksProblem, auditionPickLines, auditionNote, auditionComplete, resumeEstimate, resumeRates, chooseTurnPath, minRaiseUsd, MIN_TURN_USD, FRESH_FLOOR_USD, type ResumeEstimate, type SessionContext, type ItemFrontmatter, validateParts, partsSummary, serializeItemFile, modelCapabilities, getSection, idNumber, slugify, isoLocal, renderPrompt, findTransition, waitsFor, fallbackChain, unavailableEntry, validateBreakdown, findModel, epicFlagOf, epicShapeOf, holdShapeOf, heldReasonOf, decisionOf, holdWaitsOnPerson, kindConversionRefusal, type EpicFlag, type ProposedChild, type BreakdownChild, type DecisionInput, type Decision, type ServerEvent, type Status, type RateLimitSnapshot, demoteH1, loopGreen, loopLine, loopTallyProblem, testRunShape, TEST_RUN, type HostLoad, type ModelDef, resolveAccount, guardKey, localClock, unavailableView, DEFAULT_ACCOUNT, type Account } from '@planestro/shared';
+import { unfiledChoiceOf, DEBUG_MARKER, debugMarkerRefusal, Audition, AuditionPicks, auditionPicksProblem, auditionPickLines, auditionNote, auditionComplete, resumeEstimate, resumeRates, chooseTurnPath, minRaiseUsd, MIN_TURN_USD, FRESH_FLOOR_USD, type ResumeEstimate, type SessionContext, type ItemFrontmatter, validateParts, partsSummary, serializeItemFile, modelCapabilities, getSection, idNumber, slugify, isoLocal, renderPrompt, findTransition, waitsFor, fallbackChain, unavailableEntry, validateBreakdown, findModel, epicFlagOf, epicShapeOf, holdShapeOf, heldReasonOf, decisionOf, holdWaitsOnPerson, kindConversionRefusal, type EpicFlag, type ProposedChild, type BreakdownChild, type DecisionInput, type Decision, type ServerEvent, type Status, type RateLimitSnapshot, demoteH1, loopGreen, loopLine, loopTallyProblem, testRunShape, TEST_RUN, type HostLoad, type ModelDef, resolveAccount, guardKey, localClock, unavailableView, DEFAULT_ACCOUNT, type Account } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { Engine, SessionView } from './Engine.ts';
 import { matchesPathPattern, type Ports, type TurnPhase, type TurnResult, type TurnTools, type PermissionRequest, type CiQueue, type RunnerReport, type AccountCredentials } from './ports.ts';
 import { makePolicy, ruleFor } from './policy.ts';
-import { answeredCommand, commandShape, rulingText, parkedRefusal, permissionGrantRefusal } from './parks.ts';
+import { answeredCommand, commandShape, rulingText, parkedRefusal, permissionGrantRefusal, suggestedRule } from './parks.ts';
+import { rulingsFromJournal, worktreeFinder } from './allowSuggest.ts';
+import { RULE_OFFERED, offeredRules, ruleOfferOf, ruleOfferQuestion } from './ruleOffer.ts';
 import { commandGrant, commandForms } from './sessions/nativeApproval.ts';
 import { workerCommandEnv } from './sessions/commandEnv.ts';
 import { redactSecretEnv } from './secretEnv.ts';
@@ -454,7 +456,7 @@ export class LiveEngine implements Engine {
       budgetLine: (id) => this.budgetLine(id),
       syncWithBase: (id) => this.syncWithBase(id, { by: 'orchestrator' }),
       resolveEpicConflict: (id, hint) => this.retryEpicConflict(id, hint, 'orchestrator'),
-      answerQuestion: (id, answers) => this.orchestratorAnswers(id, answers),
+      answerQuestion: (id, answers, syncFirst) => this.orchestratorAnswers(id, answers, syncFirst),
       setItemFields: (id, fields) => this.orchestratorSetsFields(id, fields),
       recreateWorktree: (id, message) => this.recreateWorktree(id, message),
       retryOp: (id) => this.retryOp(id),
@@ -981,7 +983,7 @@ export class LiveEngine implements Engine {
     return `started: nothing was live on ${id}, so its session's ${phase} turn starts now with the message`;
   }
 
-  async respond(id: string, payload: Record<string, unknown>, by: 'user' | 'orchestrator' = 'user'): Promise<void> {
+  async respond(id: string, payload: Record<string, unknown>, by: 'user' | 'orchestrator' = 'user', opts: { note?: string } = {}): Promise<void> {
     const item = this.store.requireItem(id);
     const fm = item.file.frontmatter;
     const phase = this.phaseFor(fm.status);
@@ -996,7 +998,7 @@ export class LiveEngine implements Engine {
       const pending = (fm.op_data?.pending_messages as string[] | undefined) ?? [];
       const also = pending.length ? `\n\nAlso, from the user while you waited (these may change the brief):\n\n${pending.map((m) => `- ${m}`).join('\n')}` : '';
       this.store.mutateItem(id, [{ unset: ['awaiting', 'awaiting_data', 'triage'] }, ...(pending.length ? [{ set: { op_data: { ...(fm.op_data ?? {}), pending_messages: [] } } } as ItemOp] : []), { activity: { actor: by, text: `answered: ${Object.values(answers).join(' / ')}${pending.length ? ` (with ${pending.length} queued message${pending.length === 1 ? '' : 's'})` : ''}` } }], by, { commit: `${id}: answer questions${by === 'orchestrator' ? ' (orchestrator)' : ''}` });
-      this.queueTurn(id, phase, `${this.resumeNote(id, 'your questions')}\n\nAnswers to your questions:\n\n${text}${also}\n\nContinue.`);
+      this.queueTurn(id, phase, `${this.resumeNote(id, 'your questions')}${opts.note ? `\n\n${opts.note}` : ''}\n\nAnswers to your questions:\n\n${text}${also}\n\nContinue.`);
       return;
     }
     if (payload.kind === 'audition') {
@@ -1052,6 +1054,7 @@ export class LiveEngine implements Engine {
       if (decision === 'always' && !this.store.config.permissions.allow.includes(rule)) this.store.updateConfig((doc) => { doc.setIn(['permissions', 'allow'], [...this.store.config.permissions.allow, rule]); }, `config: always allow ${rule.slice(0, 60)}`);
       this.store.mutateItem(id, ops, by, { commit: `${id}: permission ${decision}${by === 'orchestrator' ? ' (orchestrator)' : ''}` });
       this.recordAnswer(id, fm, by, decision, { tool: req.tool, ...(req.tool === 'Bash' || native ? answeredCommand(String(req.input.command ?? '')) : {}), ...(payload.reason ? { reason: String(payload.reason).slice(0, 1000) } : {}) });   // after: those ops write op_data from the snapshot, which would drop the resume tag
+      if (by === 'orchestrator' && decision === 'allow' && req.tool === 'Bash' && !native) this.offerRule(id, fm);
       const msg = `${this.resumeNote(id, 'a permission decision')}\n\n${rulingText(req, decision, who, payload.reason ? String(payload.reason) : undefined)}`;
       // A chained/heredoc command can't be expressed as a matchable allow rule (the SDK's
       // matcher and segment matching both refuse it), so an approval is also carried into the
@@ -1073,6 +1076,31 @@ export class LiveEngine implements Engine {
     const shape = kind === 'permission' ? parked ?? commandShape(what) : undefined;
     this.store.journal.append({ type: 'permission.parked', item: id, actor: 'engine', data: { park, kind, what: what.slice(0, 300), ...(shape ? { shape } : {}), asked } });
     return park;
+  }
+
+  /**
+   * The orchestrator allowed a Bash request once more (#622): when the rule for that kind of command would have saved
+   * `RULE_OFFER_AFTER` parks and nothing of its kind was ever denied (`ruleOfferOf`), the user is asked once, in a
+   * question, whether to add it. Nothing is applied, and nothing here stops the answer: a failure is logged.
+   */
+  private offerRule(id: string, fm: ItemFrontmatter): void {
+    try {
+      const park = fm.awaiting_data?.park;
+      const shape = typeof park === 'string' ? this.store.journal.read({ item: id, type: 'permission.parked' }).find((e) => e.data?.park === park)?.data?.shape : undefined;
+      const rule = suggestedRule(typeof shape === 'string' ? shape : undefined);
+      if (!rule || typeof shape !== 'string') return;
+      const allow = this.store.permissionRules().allow;
+      const offered = offeredRules(this.store.journal.read({ type: RULE_OFFERED }));
+      // An offer whose rule the user has since added by hand is answered.
+      for (const [r, q] of offered) if (q && allow.includes(r) && this.store.getQuestion(q)?.file.frontmatter.status === 'open') this.store.resolveQuestion(q, 'resolved', `${r} is an allow rule now`, 'engine');
+      if (offered.has(rule)) return;
+      const recorded = (item: string) => { const w = this.store.getItem(item)?.file.frontmatter.worktree; return typeof w === 'string' ? w : undefined; };
+      const find = worktreeFinder(this.store.worktreesRoot(), this.store.codeRepoPath(), recorded);
+      const offer = ruleOfferOf(rulingsFromJournal(this.store.journal.read({ type: 'permission.answered' }), find), rule, shape, allow);
+      if (!offer) return;
+      const q = this.store.askQuestion(ruleOfferQuestion(offer), 'engine');
+      this.store.journal.append({ type: RULE_OFFERED, actor: 'engine', data: { rule, shape, question: q.id, approvals: offer.approvals, items: offer.items } });
+    } catch (e) { this.opts.log?.('warn', `allow rule offer skipped: ${(e as Error).message}`); }
   }
 
   /** A park is answered (#108): who, how, after how long; the turn it resumes is tagged with it (runTurnFor). */
@@ -1311,6 +1339,8 @@ export class LiveEngine implements Engine {
         { activity: { actor: 'app', text: `${moved ? `session updated the branch (${head.slice(0, 7)}); ${held ? heldText : 're-entering the merge pipeline'}` : 'session finished without changing the branch; re-checking'}${silent ? `. It ended without report_done or report_blocked${said ? `, saying: "${said}"` : ' and said nothing'}; the orchestrator reads its last message` : ''}` } },
       ], 'engine');
       if (silent) this.wakeOrchestrator('turn_ended_silent', id, this.silentTurnData(id, result, moved ? head : undefined));
+      // A held hand-off that reads as a choice with no options filed (#624): the orchestrator may file them as cards.
+      else if (held && result.done && unfiledChoiceOf(this.store.requireItem(id).file.frontmatter)) this.wakeOrchestrator('handoff_choice', id);
       this.heldPolledAt.delete(id);
       void this.tick();
     }
@@ -1670,7 +1700,7 @@ export class LiveEngine implements Engine {
       append_activity: async (text) => { s.mutateItem(id, [{ activity: { actor: 'worker', text } }], 'engine'); return 'Recorded.'; },
       report_progress: async (parts) => this.recordParts(id, parts) ?? 'Recorded.',
       report_iteration: async (passing, total, note) => this.recordIteration(id, passing, total, note),
-      report_done: async (summary, parts, hold, attach, review, flags) => {
+      report_done: async (summary, parts, hold, attach, review, flags, ask) => {
         // A loop item is done when it is green, and hands off with its review (#171); before anything is recorded.
         const loopRefusal = this.loopDoneRefusal(id, review);
         if (loopRefusal) return loopRefusal;
@@ -1681,25 +1711,29 @@ export class LiveEngine implements Engine {
         // A retry of a report that did land (#167): nothing is recorded twice, the loop's review included.
         const repeat = before.op_data?.done_summary === summary && (!hold || before.skip_merge);
         const bad = parts === undefined ? undefined : this.recordParts(id, parts);
-        const att = this.workerTools.attachFromWorktree(id, attach);
+        // A choice's options show the pictures they name (#624): attached with the rest, once.
+        const att = this.workerTools.attachFromWorktree(id, repeat || ask == null ? attach : [...new Set([...(attach ?? []), ...this.workerTools.askPathsToAttach(id, ask)])]);
         const filed = !repeat && this.fileLoopReview(id, review);
         const cur = s.requireItem(id).file.frontmatter;
         if (repeat) return `Already recorded by planestro${bad ? `, but ${bad}` : '.'}${att ? ` ${att}` : ''} End your turn now.`;
         const ops: ItemOp[] = [{ set: { op_data: { ...(cur.op_data ?? {}), done_summary: summary } } }, { activity: { actor: 'worker', text: `done: ${summary.slice(0, 300)}` } }];
         // The hand-off's pictures and flags (#372): what the page shows first, flagged pictures before the rest.
-        const handoff = this.workerTools.reviewHandoff(id, flags);
+        const handoff = this.workerTools.reviewHandoff(id, flags, ask);
         ops.push(...handoff.ops);
         // The worker that knows its pull request must wait says so (#97). Recorded here, with the done: the pull
         // request is opened from the item as persisted, and no drive path sees the item before this turn ends.
         const asked = typeof hold === 'string' && cur.kind !== 'epic' && (cur.status === 'IN_PROGRESS' || cur.status === 'IN_REVIEW') && !cur.skip_merge ? hold.trim() : '';
         // A loop's hand-off is held for the user's review of what it did, unless the worker named its own hold (#171).
         const loopHold = !asked && filed && cur.status === 'IN_PROGRESS' && !cur.skip_merge && !cur.op_data?.hold_waived ? `loop review: ${cur.loop_state!.passing}/${cur.loop_state!.total} checks green after ${cur.loop_state!.iteration} iteration${cur.loop_state!.iteration === 1 ? '' : 's'}; read the review on the item before releasing it` : '';
-        const held = (asked !== '' || loopHold !== '') && !cur.op_data?.hold_waived;
-        if (held) ops.push(...this.holdOps(asked || loopHold, asked ? 'worker' : 'app'));
+        // A choice put to the user holds the pull request for their pick (#624): the worker finishes from it, so nothing
+        // merges before it. It waits on a person, so only the user releases it.
+        const choiceHold = !asked && !loopHold && handoff.question && (cur.status === 'IN_PROGRESS' || cur.status === 'IN_REVIEW') && cur.kind !== 'epic' && !cur.skip_merge ? `your choice: ${handoff.question}` : '';
+        const held = (asked !== '' || loopHold !== '' || choiceHold !== '') && !cur.op_data?.hold_waived;
+        if (held) ops.push(...(choiceHold ? this.holdOps(choiceHold, 'worker', 'person') : this.holdOps(asked || loopHold, asked ? 'worker' : 'app')));
         // A hold the user released, or left out at approval, is not put back by a later turn.
         else if (asked) ops.push({ activity: { actor: 'app', text: `the worker asked for a hold (${asked.slice(0, 200)}); not held: you released this item's hold, or approved its plan without one` } });
         s.mutateItem(id, ops, 'engine', held ? { commit: `${id}: skip merge` } : {});
-        if (held) this.note('info', asked ? `${id}: its worker asked for the pull request to be held: ${asked.slice(0, 200)}` : `${id}: its loop is green; the pull request is held for your review`);
+        if (held) this.note('info', choiceHold ? `${id}: its worker asks you to choose; the pull request is held for your pick` : asked ? `${id}: its worker asked for the pull request to be held: ${asked.slice(0, 200)}` : `${id}: its loop is green; the pull request is held for your review`);
         // A hold that asks a person to look at pictures with none attached (#355): said to the worker, never refused.
         const unseen = held && asked && LOOK_AT_PICTURES.test(asked) && !handoff.attached ? ` The hold asks for a look at pictures, but this hand-off attached none: attach the whole set the hold names (\`attach\` on add_note, up to ${ATTACH_PER_CALL} a call), not a sample, before you end your turn.` : '';
         if (unseen) s.mutateItem(id, [{ activity: { actor: 'app', text: 'the hold asks for a look at pictures, but the hand-off attached none; the worker was told' } }], 'engine');
@@ -2098,7 +2132,7 @@ export class LiveEngine implements Engine {
 
   private async orchestratorUnblocks(id: string, message?: string, syncFirst = false, fresh = false): Promise<string> {
     const fm = this.store.requireItem(id).file.frontmatter;
-    if (!fm.blocked && fm.awaiting !== 'user') return `nothing to unblock: ${id} is not blocked${fm.awaiting ? ` (it is awaiting ${fm.awaiting}; answer that instead)` : ''}`;
+    if (!fm.blocked && fm.awaiting !== 'user') return `nothing to unblock: ${id} is not blocked${fm.awaiting ? ` (it is awaiting ${fm.awaiting}; answer that instead${fm.awaiting === 'question' ? ': answer_question, with sync_first: true when its branch needs what merged meanwhile' : ''})` : ''}`;
     const busy = this.busyWith(id); if (busy) return `not now: ${busy}`;
     // A message no session will read is refused before anything moves (#500): LM-64's red epic was told "the session resumes", and nothing ran for 3.5 h.
     // An engine stop is retried, its message a note in Activity (#211, #439): said so below, not refused.
@@ -2172,12 +2206,17 @@ export class LiveEngine implements Engine {
     return `committed ${head.slice(0, 7)}: ${named.length} file${named.length === 1 ? '' : 's'}. ${left.length ? `Still uncommitted: ${left.slice(0, 8).join(', ')} (commit what belongs the same way; the rest needs a session or a person).` : `The tree is clean: ${next}.`} Nothing was pushed and ${id} is as ${fm.blocked ? 'blocked' : 'it was'}.`;
   }
 
-  private async orchestratorAnswers(id: string, answers: Record<string, string>): Promise<string> {
-    const fm = this.store.requireItem(id).file.frontmatter;
-    if (fm.awaiting !== 'question') return `nothing to answer: ${id} is not waiting on a question`;
+  private async orchestratorAnswers(id: string, answers: Record<string, string>, syncFirst = false): Promise<string> {
+    const waiting = (): boolean => this.store.requireItem(id).file.frontmatter.awaiting === 'question';
+    if (!waiting()) return `nothing to answer: ${id} is not waiting on a question`;
     if (!Object.keys(answers ?? {}).length) return 'give at least one answer';
-    await this.respond(id, { kind: 'question', answers }, 'orchestrator');
-    return 'answered; the session resumes with your answers';
+    if (!syncFirst) { await this.respond(id, { kind: 'question', answers }, 'orchestrator'); return 'answered; the session resumes with your answers'; }
+    // Sync first (#639): a dependency that merged while the question sat open is in the branch before the session reads the
+    // answer. Whatever keeps the rebase from happening never keeps the answer from the session; both are told which it was.
+    const pre = await this.baseSync.syncBeforeTurn(id, 'orchestrator');
+    if (!waiting()) return `not answered: ${id} stopped waiting on its question while its branch was synced (${pre.said}); read its state again`;
+    await this.respond(id, { kind: 'question', answers }, 'orchestrator', { note: pre.note });
+    return `answered; the session resumes with your answers; ${pre.said}`;
   }
 
   private orchestratorSetsFields(id: string, fields: Record<string, unknown>): string {
@@ -2592,6 +2631,25 @@ export class LiveEngine implements Engine {
     if (!note.trim()) throw new Error('say what should change');
     this.store.mutateItem(id, [{ unset: ['awaiting', 'awaiting_data'] }, { set: { op_data: { ...(fm.op_data ?? {}), review_nudged: false } } }, { activity: { actor: 'user', text: `review: changes requested: ${note.trim()}` } }], 'user', { commit: `${id}: request review changes` });
     this.runJob(id, () => this.runTurnFor(id, 'fix', `The user reviewed what you delivered and asks for changes:\n\n${note.trim()}\n\nRevise it in your worktree, commit on your branch, leave the tree clean, and finish as before. It will come back to the user for another look.`, [], [], { fresh: 'auto', note: 'your review' }));
+  }
+
+  /**
+   * The user's pick among the options a hand-off asked them to choose from (#624). The pick is theirs alone (no tool makes
+   * it) and is only ever an answer: it goes to the worker's session as its next message, through the same door as any
+   * message, and the hold stays. The message is delivered first, so a pick that cannot reach the session records nothing.
+   */
+  async pickReviewChoice(id: string, label: string, note?: string): Promise<void> {
+    const fm = this.store.requireItem(id).file.frontmatter;
+    const ask = fm.review_handoff?.ask;
+    if (fm.status !== 'IN_REVIEW' || !ask) throw new Error(`${id} asks no choice of you`);
+    if (ask.picked) throw new Error(`${id}: you already picked "${ask.picked.label}"`);
+    const option = ask.options.find((o) => o.label === label);
+    if (!option) throw new Error(`${id} has no option "${label}"`);
+    const said = note?.trim();
+    await this.deliverMessage(id, `You asked the user to choose: "${ask.question}"\n\nThey picked: ${option.label}${option.detail ? ` (${option.detail})` : ''}.${said ? `\n\nTheir note with it: ${said}` : ''}\n\nBuild on that pick, commit on your branch and report done as before; it comes back to them for another look.`);
+    const cur = this.store.requireItem(id).file.frontmatter;
+    // The hand-off the pick answered: a report that landed meanwhile has replaced it, and is not marked.
+    if (cur.review_handoff?.ask?.at === ask.at) this.store.mutateItem(id, [{ set: { review_handoff: { ...cur.review_handoff, ask: { ...cur.review_handoff.ask, picked: { label: option.label, at: this.now(), ...(said ? { note: said } : {}) } } } } }, { activity: { actor: 'user', text: `picked "${option.label}" for: ${ask.question}${said ? ` (${said})` : ''}` } }], 'user', { commit: `${id}: review choice picked` });
   }
 
   /**

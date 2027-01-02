@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveClaudeBin, newerVersion, bundledClaudeVersion } from '../src/engine/sessions/claudeBin.ts';
+import { resolveClaudeBin, newerVersion, bundledClaudeVersion, claudeVersionIn, predatesMcpInitialize } from '../src/engine/sessions/claudeBin.ts';
 import { noteApiErrorText } from '../src/engine/sessions/LiveClaudePort.ts';
 import type { TurnResult } from '../src/engine/ports.ts';
 import { quietTransientFailure } from '../src/engine/transient.ts';
@@ -24,6 +24,19 @@ describe('which Claude Code runs the sessions (p4)', () => {
     expect(picked.why).toContain('newer than the SDK\'s bundled 2.1.251');
     expect(resolveClaudeBin(undefined, '2.1.251', older).bin).toBeUndefined();
     expect(resolveClaudeBin(undefined, '2.1.251', () => undefined).bin).toBeUndefined();
+  });
+
+  it('a claude_bin older than the SDK expects still gets its MCP servers, the old way, and says so', () => {
+    const at = (v?: string) => resolveClaudeBin('/opt/claude', '2.1.336', () => undefined, () => v);
+    expect(at('2.1.300')).toMatchObject({ bin: '/opt/claude', version: '2.1.300', legacyMcp: true });
+    expect(at('2.1.300').why).toContain('older than 2.1.326');
+    expect(at('2.1.326').legacyMcp).toBeUndefined();
+    expect(at('2.1.353')).toEqual({ bin: '/opt/claude', version: '2.1.353', why: '/opt/claude (claude_bin)' });
+    // A version that cannot be read changes nothing: the binary is used as named.
+    expect(at(undefined)).toEqual({ bin: '/opt/claude', why: '/opt/claude (claude_bin)' });
+    expect(claudeVersionIn('2.1.353 (Claude Code)')).toBe('2.1.353');
+    expect(claudeVersionIn('nothing')).toBeUndefined();
+    expect(predatesMcpInitialize(undefined)).toBe(false);
   });
 
   it('reads the bundled version from the installed SDK', () => {

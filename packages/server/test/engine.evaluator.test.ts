@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { USAGE_TURN, getSection, isoLocal, itemEfficiency, evaluationOn, type ReviewFlag } from '@planestro/shared';
 import { DataStore } from '../src/store/DataStore.ts';
 import { LiveEngine } from '../src/engine/LiveEngine.ts';
-import { Evaluator, EVALUATION, diffFingerprint, boundedDiff, decidedSince, type EvaluatorContext, type FileDiff } from '../src/engine/evaluator.ts';
+import { Evaluator, EVALUATION, EVALUATION_STANDING, diffFingerprint, boundedDiff, decidedSince, type EvaluatorContext, type FileDiff } from '../src/engine/evaluator.ts';
 import { WorkerTools } from '../src/engine/workerTools.ts';
 import { FakeWorld, DryRunGitPort, DryRunGhPort, DryRunProcPort, DryRunClaudePort } from '../src/engine/dryrun-ports.ts';
 import type { Ports, CiStatus, CustomTurnOptions, TurnResult } from '../src/engine/ports.ts';
@@ -82,7 +82,7 @@ async function unit(config: Record<string, unknown> | false = { enabled: true })
 describe('the evaluator is off by default (#569)', () => {
   it('the schema leaves it off, and an item says otherwise for itself, both ways', async () => {
     const cfg = (await open(false)).config;
-    expect(cfg.evaluator).toMatchObject({ enabled: false, wake_on_problem: true, budget_usd: 1 });
+    expect(cfg.evaluator).toMatchObject({ enabled: false, wake_on_problem: true, wake_on_warn: true, budget_usd: 1 });
     expect(evaluationOn(cfg, {})).toBe(false);
     expect(evaluationOn(cfg, { evaluate: true })).toBe(true);
     expect(evaluationOn({ evaluator: { enabled: true } }, {})).toBe(true);
@@ -444,10 +444,35 @@ describe('it never holds anything up, and a failure is its own (#569)', () => {
     const warned = u.inReview();
     u.state.script = async (o) => reports(o.cwd === h.cwd ? [{ reason: 'missing', severity: 'problem' }, { reason: 'narrower' }] : [{ reason: 'narrower' }])(o);
     await u.pass(); await u.pass();
-    expect(u.wakes).toEqual([{ type: 'evaluation_flagged', item: h.id, data: expect.objectContaining({ head: h.tip, findings: ['problem: missing'] }) }]);
+    // One wake per look, problems first; a warning wakes too (#634), each item once.
+    expect(u.wakes).toEqual([
+      { type: 'evaluation_flagged', item: h.id, data: expect.objectContaining({ head: h.tip, findings: ['problem: missing', 'warn: narrower'] }) },
+      { type: 'evaluation_flagged', item: warned.id, data: expect.objectContaining({ head: warned.tip, findings: ['warn: narrower'] }) },
+    ]);
     expect(String(u.wakes[0].data!.note)).toContain('planestro has held, blocked and changed nothing for it');
     expect(fm(warned.id).evaluation).toMatchObject({ state: 'done', flags: 1 });
     for (const x of [h, warned]) expect(fm(x.id).blocked ?? fm(x.id).skip_merge ?? fm(x.id).triage).toBeUndefined();
+  });
+
+  it('a warning wakes the orchestrator unless evaluator.wake_on_warn is off; info never does (#634)', async () => {
+    const quiet = await unit({ enabled: true, wake_on_warn: false });
+    const p = quiet.inReview(); const w = quiet.inReview();
+    quiet.state.script = async (o) => reports(o.cwd === p.cwd ? [{ reason: 'the assert was lowered', severity: 'problem' }, { reason: 'narrower' }] : [{ reason: 'narrower' }])(o);
+    await quiet.pass();
+    expect(quiet.wakes).toEqual([{ type: 'evaluation_flagged', item: p.id, data: expect.objectContaining({ findings: ['problem: the assert was lowered'] }) }]);
+    expect(fm(w.id).review_handoff!.flags).toHaveLength(1);
+    store!.close();
+    const u = await unit();
+    u.inReview();
+    u.state.script = reports([{ reason: 'a comment was reworded', severity: 'info' }]);
+    await u.pass();
+    expect(u.wakes).toEqual([]);
+    store!.close();
+    const both = await unit({ enabled: true, wake_on_problem: false });
+    const b = both.inReview();
+    both.state.script = reports([{ reason: 'missing', severity: 'problem' }, { path: 'docs/help.md', reason: 'still describes the deleted topic' }]);
+    await both.pass();
+    expect(both.wakes).toEqual([{ type: 'evaluation_flagged', item: b.id, data: expect.objectContaining({ findings: ['warn docs/help.md: still describes the deleted topic'] }) }]);
   });
 });
 
@@ -636,6 +661,22 @@ describe('beside the merge chain, never in it (#569)', () => {
     await until(() => merged(h.id));
     expect(Date.now() - green).toBeLessThan(GREEN_TO_MERGE_MS);
     expect(t.calls).toHaveLength(1);
+    // What stood at the merge is said, journaled and still on the item (#634).
+    expect(activity(h.id)).toContain('merged with 1 evaluator finding standing (advisory; nothing waited on it): problem: The HUD is not touched.');
+    expect(store!.journal.read({ type: EVALUATION_STANDING }).map((e) => [e.item, e.data])).toEqual([[h.id, expect.objectContaining({ findings: [{ severity: 'problem', reason: 'The HUD is not touched.' }] })]]);
+    expect(fm(h.id).review_handoff!.flags).toHaveLength(1);
+  });
+
+  it('a merge with nothing standing, or only info, says nothing of the evaluator (#634)', async () => {
+    const t = await live();
+    t.state.script = reports([{ reason: 'a comment was reworded', severity: 'info' }]);
+    const h = t.inReview();
+    await t.engine.start();
+    await until(() => fm(h.id).evaluation?.state === 'done');
+    t.ci.state = 'success';
+    await until(() => merged(h.id));
+    expect(activity(h.id)).not.toContain('standing');
+    expect(store!.journal.read({ type: EVALUATION_STANDING })).toEqual([]);
   });
 
   it.each([

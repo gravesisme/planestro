@@ -5,12 +5,14 @@
  * Checks that reach the network (the remote's base branch, `gh auth status`) say so, and `--offline` skips them.
  * Each failure carries one concrete repair. The checks take an injectable environment, so tests run them with fakes.
  */
+import { claudeVersionIn, predatesMcpInitialize } from './engine/sessions/claudeBin.ts';
+import { MIN_CLAUDE_FOR_MCP_INITIALIZE } from './compat.ts';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Config, LocalConfig } from '@planestro/shared';
+import { CODE_HOST_REQUIREMENT, GITHUB_HOST, githubRepoOf, remoteHost, remoteForDisplay, type Config, type LocalConfig } from '@planestro/shared';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
 export interface PreflightCheck { id: string; label: string; status: CheckStatus; detail: string; repair?: string; network?: boolean }
@@ -76,6 +78,7 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
   }
 
   // The code repository: a HEAD, a remote, and the base on that remote
+  let origin: string | undefined;
   if (!env.exists(input.codeRepo)) add({ id: 'code_repo', label: 'code repository', status: 'fail', detail: `${input.codeRepo} does not exist`, repair: 'set code_repo.path in planestro.yml to your repository' });
   else if (git.code === 0) {
     const head = await run('git', ['rev-parse', '--verify', 'HEAD'], { cwd: input.codeRepo });
@@ -84,7 +87,8 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
     const remote = await run('git', ['remote', 'get-url', 'origin'], { cwd: input.codeRepo });
     if (remote.code !== 0) add({ id: 'code_remote', label: 'code remote', status: 'fail', detail: 'the code repository has no remote named origin: pull requests need one', repair: `cd ${input.codeRepo} && git remote add origin <url> && git push -u origin ${input.defaultBranch}` });
     else {
-      add({ id: 'code_remote', label: 'code remote', status: 'ok', detail: `origin is ${remote.stdout.trim()}` });
+      origin = remote.stdout.trim();
+      add({ id: 'code_remote', label: 'code remote', status: 'ok', detail: `origin is ${remoteForDisplay(origin)}` });
       if (input.offline) add({ id: 'base_branch', label: 'base branch on origin', status: 'skip', detail: 'skipped (--offline)', network: true });
       else {
         const ls = await run('git', ['ls-remote', '--exit-code', '--heads', 'origin', input.defaultBranch], { cwd: input.codeRepo });
@@ -95,15 +99,21 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
     }
   }
 
-  // GitHub, when the project has a repository there
-  if (input.github) {
+  // The code host (codeHost.ts): without it the first item stops at its pull request, a plan and an implementation in.
+  if (!input.github) {
+    const host = origin && remoteHost(origin);
+    const repo = origin && githubRepoOf(origin);
+    add(repo ? { id: 'code_host', label: 'code host', status: 'fail', detail: `code_repo.github is not set, and origin is ${repo} on ${GITHUB_HOST}: pull requests and CI are read through it`, repair: `set code_repo.github: ${repo} in planestro.yml (Settings → Project)` }
+      : { id: 'code_host', label: 'code host', status: 'fail', detail: `${host ? `origin is on ${host}, not ${GITHUB_HOST}` : 'code_repo.github is not set'}: ${CODE_HOST_REQUIREMENT}`,
+        repair: `host the repository on ${GITHUB_HOST} and set code_repo.github to its owner/repo (also when origin reaches GitHub under another name, such as an ssh alias)` });
+  } else {
     const gh = await run('gh', ['--version']);
     if (gh.code !== 0) add({ id: 'gh', label: 'GitHub CLI', status: 'fail', detail: 'gh is not on PATH: pull requests and CI are read through it', repair: 'install the GitHub CLI (https://cli.github.com) and run gh auth login' });
     else if (input.offline) add({ id: 'gh', label: 'GitHub CLI', status: 'skip', detail: 'sign-in not checked (--offline)', network: true });
     else {
-      const auth = await run('gh', ['auth', 'status', '--hostname', 'github.com']);
-      add(auth.code === 0 ? { id: 'gh', label: 'GitHub CLI', status: 'ok', detail: `signed in to github.com (${input.github})`, network: true }
-        : { id: 'gh', label: 'GitHub CLI', status: 'fail', detail: `gh is not signed in to github.com: ${firstLine(auth.stderr || auth.stdout)}`, repair: 'gh auth login', network: true });
+      const auth = await run('gh', ['auth', 'status', '--hostname', GITHUB_HOST]);
+      add(auth.code === 0 ? { id: 'gh', label: 'GitHub CLI', status: 'ok', detail: `signed in to ${GITHUB_HOST} (${input.github})`, network: true }
+        : { id: 'gh', label: 'GitHub CLI', status: 'fail', detail: `gh is not signed in to ${GITHUB_HOST}: ${firstLine(auth.stderr || auth.stdout)}`, repair: 'gh auth login', network: true });
     }
   }
 
@@ -122,6 +132,9 @@ export async function preflight(input: PreflightInput, env: PreflightEnv, now = 
     add(signed === 'yes' ? { id: runner, label, status: 'ok', detail: `${firstLine(v.stdout)}, signed in` }
       : signed === 'unknown' ? { id: runner, label, status: 'warn', detail: `${firstLine(v.stdout)}; could not tell whether it is signed in`, repair: runner === 'claude' ? 'run claude and /login if it asks' : 'codex login' }
       : { id: runner, label, status: 'fail', detail: `${firstLine(v.stdout)}, not signed in`, repair: runner === 'claude' ? 'run claude, then /login' : 'codex login' });
+    // A Claude Code named by claude_bin is the one sessions run, whatever its age: one older than the Agent SDK expects is said.
+    const named = runner === 'claude' && input.claudeBin ? claudeVersionIn(v.stdout) : undefined;
+    if (predatesMcpInitialize(named)) add({ id: 'claude_bin', label: 'claude_bin', status: 'warn', detail: `${input.claudeBin} is Claude Code ${named}, older than ${MIN_CLAUDE_FOR_MCP_INITIALIZE}: planestro hands it a model's MCP servers the old way, which the Agent SDK is dropping`, repair: 'update that Claude Code, or set claude_bin: bundled in planestro.local.yml' });
   }
 
   // Named accounts (#242): each home exists and is signed in

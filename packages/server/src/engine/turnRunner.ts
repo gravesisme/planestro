@@ -1,7 +1,7 @@
 import { resolve, sep } from 'node:path';
 import { restoreFromRef } from './gitDenials.ts';
 import { randomUUID } from 'node:crypto';
-import { mcpServersNamed, runnerTurnSettings, chooseTurnPath, MIN_TURN_USD, WARM_SHARE, type ResumeEstimate, type SessionContext, type Part, serializeItemFile, modelCapabilities, getSection, isoLocal, canPlan, resolveTurnModel, fallbackChain, unavailableEntry, holdShapeOf, usageTurnData, USAGE_TURN, type UsageStage, type UsageRole, type ModelDef, guardKey, unavailableView, sameSessionStore, DEFAULT_ACCOUNT, type Account, type ServerEvent, type Status } from '@planestro/shared';
+import { codeHostUrl, mcpServersNamed, runnerTurnSettings, chooseTurnPath, MIN_TURN_USD, WARM_SHARE, type ResumeEstimate, type SessionContext, type Part, serializeItemFile, modelCapabilities, getSection, isoLocal, canPlan, resolveTurnModel, fallbackChain, unavailableEntry, holdShapeOf, usageTurnData, USAGE_TURN, type UsageStage, type UsageRole, type ModelDef, guardKey, unavailableView, sameSessionStore, DEFAULT_ACCOUNT, type Account, type ServerEvent, type Status } from '@planestro/shared';
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import { DRY_RUN_SESSION_PREFIX } from './ports.ts';
 import type { Ports, TurnPhase, TurnResult, TurnTools, McpServerSpec, ResumeQuote, UndeliveredReport, ConnectionDrop, AccountCredentials } from './ports.ts';
@@ -196,7 +196,7 @@ export class TurnRunner {
         commits: commits.trim() || '(none yet)',
         dirty: dirty.join('\n') || '(clean)',
         in_progress: fm.op_data?.rebase_continue && inFlight === 'rebase' ? 'planestro left a rebase stopped at a conflict in the worktree; the task says what to do with it (edit the conflicted files only: planestro continues the rebase)' : inFlight ? `a ${inFlight} was left unfinished in the worktree: finish or abort it before anything else` : '(none)',
-        pr: fm.pr ? `#${fm.pr}${github ? ` (https://github.com/${github}/pull/${fm.pr})` : ''}, CI ${fm.ci_result ?? 'not run yet'}` : '(no pull request yet)',
+        pr: fm.pr ? `#${fm.pr}${github ? ` (${codeHostUrl.pr(github, fm.pr)})` : ''}, CI ${fm.ci_result ?? 'not run yet'}` : '(no pull request yet)',
         done_summary: String(fm.op_data?.done_summary ?? '').trim().slice(0, 1200) || '(none)',
         activity: lines.slice(-12).join('\n') || '(none)',
       },
@@ -812,7 +812,7 @@ export class TurnRunner {
     try {
       const answer = box.tool === 'submit_plan' ? await tools.submit_plan(text)
         : box.tool === 'submit_breakdown' ? await tools.submit_breakdown(text, a.children)
-        : box.tool === 'report_done' ? await tools.report_done(text, a.parts, str(a.hold), list(a.attach), str(a.review), a.flags)
+        : box.tool === 'report_done' ? await tools.report_done(text, a.parts, str(a.hold), list(a.attach), str(a.review), a.flags, a.ask)
         : await tools.report_blocked(text, a.parts);
       if (answer.startsWith('Rejected')) { reject(answer); return; }
       if (box.tool === 'submit_plan' || box.tool === 'submit_breakdown') result.planSubmitted = text;

@@ -121,3 +121,17 @@ one. A `cancelled` release places nothing. The item's own page links back to its
 
 This is arithmetic on dates, not judgment: it offers, you decide. Nothing about a release is
 automated — planestro does not tag, publish or submit anything.
+
+## From your own MCP client
+
+A session connected to the backlog's MCP endpoint reads release pages with `list_releases` and
+`get_release`, which lists every section with its text, its character count, its limit and
+whether it carries forward. With `operator_mcp.allow_writes` it can also change one with
+`edit_release`: the title, the date, the tag, and the text of any section by name. Each section
+it is given is replaced whole. A text over its section's limit is refused, naming the section
+and the count, and then nothing is changed. Marking a release `released` or `cancelled` is your
+decision: it also needs `operator_mcp.allow_decisions` and your own words. Creating, renaming
+and deleting a release, and choosing the items it shipped, stay on the page.
+
+**Recent changes**, at the foot of a release's page, says who last changed it and what: you, an
+MCP client, or planestro. A section that changed while you were away is explained there.

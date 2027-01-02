@@ -1,3 +1,4 @@
+import { codeHostUrl } from '@planestro/shared';
 import { placeholderPng } from './placeholderPng.ts';
 import { matchesPathPattern, DRY_RUN_SESSION_PREFIX } from './ports.ts';
 import type { GitPort, GhPort, ProcPort, ClaudePort, AgentPort, AgentTurnOptions, WorktreeEntry, WorktreeSnapshot, Checkpoint, RebaseResult, ContinueResult, CiStatus, CiAttemptTiming, PrInfo, PrClosure, IssueInfo, RunnerReport, TurnOptions, TurnResult, CustomTurnOptions } from './ports.ts';
@@ -275,9 +276,9 @@ export class DryRunGhPort implements GhPort {
   async createPr(repo: string, a: { base: string; head: string; title: string; body?: string; draft?: boolean }) {
     const number = this.w.nextPr++;
     this.say(`gh pr create --base ${a.base} --head ${a.head} --title "${a.title}"${a.draft ? ' --draft' : ''}`);
-    this.w.prs.set(number, { number, url: `https://github.com/${repo}/pull/${number}`, state: 'OPEN', isDraft: Boolean(a.draft), headRefOid: this.w.remoteBranches.get(a.head) ?? this.w.sha(), headRefName: a.head, baseRefName: a.base, body: a.body, polls: 0, failOnce: this.w.ciMode === 'red-once', cancelled: this.w.ciCancelOnce });
+    this.w.prs.set(number, { number, url: codeHostUrl.pr(repo, number), state: 'OPEN', isDraft: Boolean(a.draft), headRefOid: this.w.remoteBranches.get(a.head) ?? this.w.sha(), headRefName: a.head, baseRefName: a.base, body: a.body, polls: 0, failOnce: this.w.ciMode === 'red-once', cancelled: this.w.ciCancelOnce });
     this.w.ciCancelOnce = false;
-    return { number, url: `https://github.com/${repo}/pull/${number}` };
+    return { number, url: codeHostUrl.pr(repo, number) };
   }
   async setDraft(_repo: string, number: number, draft: boolean) {
     this.say(`gh pr ready ${number}${draft ? ' --undo' : ''}`); const p = this.w.prs.get(number); if (!p) return;
@@ -327,7 +328,7 @@ export class DryRunGhPort implements GhPort {
   async issueCreate(repo: string, a: { title: string; body: string }) {
     const number = Math.max(this.w.nextIssue++, ...this.w.issues.map((i) => i.number + 1));
     this.say(`gh issue create --repo ${repo} --title "${a.title}"`);
-    const url = `https://github.com/${repo}/issues/${number}`;
+    const url = codeHostUrl.issue(repo, number);
     this.w.issues.push({ number, title: a.title, body: a.body, url, state: 'OPEN' });
     return { number, url };
   }

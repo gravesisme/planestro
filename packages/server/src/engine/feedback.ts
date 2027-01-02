@@ -1,4 +1,4 @@
-import { noteTitle, PLANESTRO_REPO, type JournalEntry } from '@planestro/shared';
+import { codeHostUrl, noteTitle, PLANESTRO_REPO, type JournalEntry } from '@planestro/shared';
 import type { DataStore } from '../store/DataStore.ts';
 import type { GhPort, IssueInfo } from './ports.ts';
 
@@ -29,7 +29,7 @@ export type FileOutcome =
   | { outcome: 'candidates'; candidates: { number: number; title: string; url: string; state: string }[] };
 
 export const noteMarker = (ts: string): string => `<!-- planestro-note: ${ts} -->`;
-const issueUrl = (repo: string | undefined, n: number): string | undefined => (repo ? `https://github.com/${repo}/issues/${n}` : undefined);
+const issueUrl = (repo: string | undefined, n: number): string | undefined => (repo ? codeHostUrl.issue(repo, n) : undefined);
 
 /** Every note with what became of it, oldest first: all of them, so the Console can reach every one it counts (#220). */
 export function notesWithLinks(store: DataStore): NoteView[] {

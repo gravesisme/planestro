@@ -43,7 +43,7 @@ describe('no action button bypasses the guard (#304)', () => {
   const root = fileURLToPath(new URL('../src', import.meta.url));
   const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? files(p) : p.endsWith('.tsx') ? [p] : []; });
   // Answers keep their card locked until it goes away (#282): those buttons use useSending directly.
-  const answers = new Set(['DecisionCard.tsx', 'AwaitingPanels.tsx']);
+  const answers = new Set(['DecisionCard.tsx', 'AwaitingPanels.tsx', 'ChoiceCards.tsx']);
   const reachesApi = /\bact\(|\bapi\.|\bfetch\(/;
   const guarded = /\brun\(/;
   /** The expression in `{…}` that starts at `i` (the opening brace), braces balanced. */

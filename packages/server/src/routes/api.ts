@@ -1,4 +1,5 @@
 import { parkSummary } from '../engine/parks.ts';
+import { RULE_OFFERED, ruleOfferedIn } from '../engine/ruleOffer.ts';
 import { suggestForStore } from '../engine/allowSuggest.ts';
 import { notesWithLinks, fileNote, markNotes, notesSeen, markNotesSeen, maintainsPlanestro } from '../engine/feedback.ts';
 import { auditHistory } from '../engine/efficiencyAudit.ts';
@@ -17,7 +18,7 @@ import { allowedTransitions, STARTED_NO_PR, parsePromptFile, RenderError, STATUS
 import type { DataStore, ItemOp } from '../store/DataStore.ts';
 import type { Engine } from '../engine/Engine.ts';
 import type { ConsoleBuffer } from '../store/ConsoleBuffer.ts';
-import { itemView, promptView, releaseView, scheduleView, questionView, stateView, guardView, modeView, runnerStallsView, publicLocal } from './views.ts';
+import { itemView, promptView, releaseView, releaseChanges, scheduleView, questionView, stateView, guardView, modeView, runnerStallsView, publicLocal } from './views.ts';
 import { applyConfigSettings, applyLocalSettings, putModel, removeModel, runningKeys } from '../settingsWrite.ts';
 import { fromThisMachine } from '../guard.ts';
 import { projectsOverview, liveOverviewDeps, type OverviewDeps } from '../projects.ts';
@@ -278,6 +279,7 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
     return d ? c.json(d, 200, { 'cache-control': 'no-store' }) : c.json({ error: 'not found' }, 404);
   });
   api.post('/items/:id/review/changes', async (c) => { try { const { note } = z.object({ note: z.string().min(1) }).parse(await c.req.json()); await engine.requestReviewChanges(c.req.param('id'), note); return c.json(itemView(store, store.requireItem(c.req.param('id')))); } catch (e) { return fail(c, e); } });
+  api.post('/items/:id/review/pick', async (c) => { try { const { label, note } = z.object({ label: z.string().min(1), note: z.string().optional() }).parse(await c.req.json()); await engine.pickReviewChoice(c.req.param('id'), label, note); return c.json(itemView(store, store.requireItem(c.req.param('id')))); } catch (e) { return fail(c, e); } });
   api.post('/items/:id/hold/release', async (c) => { try { const { note } = z.object({ note: z.string().optional() }).parse(await c.req.json().catch(() => ({}))); await engine.releaseHold(c.req.param('id'), note); return c.json(itemView(store, store.requireItem(c.req.param('id')))); } catch (e) { return fail(c, e); } });
   api.post('/items/:id/plan/reject', async (c) => { try { const { message } = z.object({ message: z.string().min(1) }).parse(await c.req.json()); await engine.rejectPlan(c.req.param('id'), message); return c.json(itemView(store, store.requireItem(c.req.param('id')))); } catch (e) { return fail(c, e); } });
   api.post('/items/:id/message', async (c) => { try { const { text } = z.object({ text: z.string().min(1) }).parse(await c.req.json()); await engine.message(c.req.param('id'), text); return c.json({ ok: true }); } catch (e) { return fail(c, e); } });
@@ -402,6 +404,7 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
 
   api.get('/releases', (c) => c.json(store.listReleases().map((r) => releaseView(store, r))));
   api.get('/releases/:version', (c) => { const r = store.getRelease(c.req.param('version')); return r ? c.json(releaseView(store, r)) : c.json({ error: 'not found' }, 404); });
+  api.get('/releases/:version/changes', (c) => c.json(store.getRelease(c.req.param('version')) ? releaseChanges(store, c.req.param('version')) : []));
   api.post('/releases', async (c) => {
     try {
       const input = z.object({ version: z.string().min(1), title: z.string().optional(), status: z.enum(RELEASE_STATUSES).optional(), date: z.string().optional() }).parse(await c.req.json());
@@ -603,6 +606,19 @@ export function apiRoutes(store: DataStore, engine: Engine, consoles?: ConsoleBu
       const cur = store.requireQuestion(c.req.param('id'));
       if (cur.file.frontmatter.status !== 'open') throw new Error(`${cur.id} is already ${cur.file.frontmatter.status}`);
       const q = store.resolveQuestion(cur.id, status, resolution?.trim() || (status === 'resolved' ? 'marked answered' : 'dismissed'), 'user');
+      return c.json(questionView(store, q, pending(q.id)));
+    } catch (e) { return fail(c, e); }
+  });
+  // #622: the rule a question offers, added as the user's own Settings write (from this machine, as any rule that runs commands), and the question answered.
+  api.post('/questions/:id/add-rule', (c) => {
+    const refused = remoteRunRefusal(c, 'permissions.allow'); if (refused) return refused;
+    try {
+      const cur = store.requireQuestion(c.req.param('id'));
+      if (cur.file.frontmatter.status !== 'open') throw new Error(`${cur.id} is already ${cur.file.frontmatter.status}`);
+      const rule = ruleOfferedIn(store.journal.read({ type: RULE_OFFERED }), cur.id);
+      if (!rule) throw new Error(`${cur.id} offers no allow rule`);
+      if (!store.config.permissions.allow.includes(rule)) applyConfigSettings(store, { permissions: { allow: [...store.config.permissions.allow, rule] } });
+      const q = store.resolveQuestion(cur.id, 'resolved', `added ${rule}`, 'user');
       return c.json(questionView(store, q, pending(q.id)));
     } catch (e) { return fail(c, e); }
   });

@@ -30,6 +30,22 @@ describe('planestro init on the shortest recipe', () => {
     expect(lines.join('\n')).toMatch(/created a git repository/);
   });
 
+  it('says at init that a repository off github.com gets no pull requests, and finds the one that is on it', () => {
+    const { root, repo } = codeRepo();
+    git(repo, 'remote', 'add', 'origin', 'https://ada:s3cret@gitlab.com/acme/repo.git');
+    const lines: string[] = [];
+    initDataDir({ dataDir: join(root, 'planning'), codeRepo: repo, register: false, log: (m) => lines.push(m) });
+    expect(lines.join('\n')).toMatch(/origin is on gitlab\.com, not github\.com: .*GitLab, Bitbucket and GitHub Enterprise Server are not supported.*--github owner\/repo/);
+    expect(lines.join('\n')).not.toContain('s3cret');
+    expect(readFileSync(join(root, 'planning', 'planestro.yml'), 'utf8')).not.toMatch(/^  github:/m);
+    const hub = codeRepo();
+    git(hub.repo, 'remote', 'add', 'origin', 'git@github.com:acme/repo.git');
+    const quiet: string[] = [];
+    initDataDir({ dataDir: join(hub.root, 'planning'), codeRepo: hub.repo, register: false, log: (m) => quiet.push(m) });
+    expect(readFileSync(join(hub.root, 'planning', 'planestro.yml'), 'utf8')).toMatch(/^  github: acme\/repo$/m);
+    expect(quiet.join('\n')).not.toMatch(/not supported/);
+  });
+
   it('takes the branch checked out, and says so, when the remote names no default; never an assumed name', () => {
     const { root, repo } = codeRepo('trunk');
     const dataDir = join(root, 'planning');

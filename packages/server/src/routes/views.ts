@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { getSection, parseActivity, serializePromptFile, releaseCandidates, plannedFor, getQuestionSection, parseThread, TOOLCHAINS, nextRun, scheduleDescription, guardWindowReset, guardNeedsYou, guardSays, type Status, type LocalConfig, type McpOAuth } from '@planestro/shared';
 import { readUpdateStatus } from '../autoUpdate.ts';
 import { parkHint, permissionGrantRefusal } from '../engine/parks.ts';
+import { RULE_OFFERED, ruleOfferedIn } from '../engine/ruleOffer.ts';
 import type { DataStore, StoredItem, StoredPrompt, StoredRelease, StoredQuestion, StoredSchedule } from '../store/DataStore.ts';
 import type { Engine, SessionView } from '../engine/Engine.ts';
 import { lastConcurrencyChange, slotUsageOf } from '../concurrency.ts';
@@ -82,6 +83,20 @@ export function releaseView(store: DataStore, r: StoredRelease) {
 }
 export type ReleaseView = ReturnType<typeof releaseView>;
 
+/** How far back a release's change list reads the journal. */
+const RELEASE_CHANGES_DAYS = 120;
+/**
+ * Who last changed a release and what (#640), newest first, from the journal's `release.created` / `release.updated`:
+ * a release file has no Activity of its own, and an edit made through the operator MCP has to be visible on the page.
+ */
+export function releaseChanges(store: DataStore, version: string, limit = 12): { ts: string; actor: string; created?: true; was?: string; fields: string[]; sections: string[] }[] {
+  const since = new Date(Date.now() - RELEASE_CHANGES_DAYS * 86_400_000).toISOString();
+  return store.journal.read({ types: ['release.created', 'release.updated'], since })
+    .filter((e) => e.data?.version === version)
+    .slice(-limit).reverse()
+    .map((e) => ({ ts: e.ts, actor: String(e.actor ?? 'user'), ...(e.type === 'release.created' ? { created: true as const } : {}), ...(typeof e.data?.was === 'string' ? { was: e.data.was } : {}), fields: ((e.data?.fields as string[] | undefined) ?? []), sections: ((e.data?.sections as string[] | undefined) ?? []) }));
+}
+
 /**
  * A question as its page shows it. `pending`: a wake about it is queued or running (the engine's
  * memory, not the file's). The list leaves out the details and the thread, which only the page reads.
@@ -104,7 +119,13 @@ export function questionView(store: DataStore, q: StoredQuestion, pending: boole
     // Who closed it, from the thread's own line (DataStore.resolveQuestion): the chat says on the card what became of it.
     closed_by: fm.status === 'open' ? undefined : closedBy(thread),
     ...(full ? { details: getQuestionSection(q.file, 'Details'), thread } : {}),
+    // #622: a question that offers an allow rule says which, while it is open and the rule is not yet one: the page adds it in one tap.
+    ...(full && fm.status === 'open' ? offerRuleOf(store, fm.id) : {}),
   };
+}
+function offerRuleOf(store: DataStore, question: string): { offer_rule?: string } {
+  const rule = ruleOfferedIn(store.journal.read({ type: RULE_OFFERED }), question);
+  return rule && !store.permissionRules().allow.includes(rule) ? { offer_rule: rule } : {};
 }
 export type QuestionView = ReturnType<typeof questionView>;
 

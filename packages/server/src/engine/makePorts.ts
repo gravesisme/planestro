@@ -1,4 +1,5 @@
 import { isAbsolute, join } from 'node:path';
+import { codeHostUrl } from '@planestro/shared';
 import type { Ports } from './ports.ts';
 import { LiveGitPort, LiveGhPort, LiveProcPort } from './live-ports.ts';
 import { FakeWorld, DryRunGitPort, DryRunGhPort, DryRunProcPort, DryRunClaudePort, DryRunCodexPort } from './dryrun-ports.ts';
@@ -22,12 +23,12 @@ export function makePorts(mode: 'live' | 'dry-run', log: (m: string) => void, st
       if (!fm.pr) continue;
       world.commits.set(path, 1);
       world.remoteBranches.set(fm.branch, head);
-      world.prs.set(fm.pr, { number: fm.pr, url: `https://github.com/${store.config.code_repo.github ?? 'example/repo'}/pull/${fm.pr}`, state: fm.status === 'MERGED' ? 'MERGED' : 'OPEN', headRefOid: head, headRefName: fm.branch, baseRefName: store.derived(item).base_branch ?? store.config.code_repo.default_branch, polls: 0, failOnce: false });
+      world.prs.set(fm.pr, { number: fm.pr, url: codeHostUrl.pr(store.config.code_repo.github ?? 'example/repo', fm.pr), state: fm.status === 'MERGED' ? 'MERGED' : 'OPEN', headRefOid: head, headRefName: fm.branch, baseRefName: store.derived(item).base_branch ?? store.config.code_repo.default_branch, polls: 0, failOnce: false });
       world.nextPr = Math.max(world.nextPr, fm.pr + 1);
     }
     return { mode, git: new DryRunGitPort(world), gh: new DryRunGhPort(world), proc: new DryRunProcPort(world), agents: { claude: new DryRunClaudePort(world), codex: new DryRunCodexPort(world) } };
   }
   // Resolve the executable only when a Claude turn is actually selected.
-  const claude = () => { const resolved = resolveClaudeBin(store.local.claude_bin); log(`Claude sessions run ${resolved.why}`); return new LiveClaudePort(resolved.bin); };
+  const claude = () => { const resolved = resolveClaudeBin(store.local.claude_bin); log(`Claude sessions run ${resolved.why}`); return new LiveClaudePort(resolved.bin, resolved.legacyMcp); };
   return { mode, git: new LiveGitPort(), gh: new LiveGhPort(), proc: new LiveProcPort(), agents: { claude: { runTurn: (o) => claude().runTurn(o), runCustomTurn: (o) => claude().runCustomTurn(o) }, codex: new LiveCodexPort(store.local.codex_bin, [], () => store.config.codex_env_passthrough) } };
 }

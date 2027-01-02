@@ -69,6 +69,8 @@ export interface ReleaseView { version: string; path: string; frontmatter: Relea
 export interface QuestionView {
   id: string; path: string; frontmatter: QuestionFrontmatter; pending: boolean; item_title?: string; item_status?: Status;
   summary: string; recommendation: string; messages: number; last_at: string; closed_by?: 'you' | 'orchestrator' | 'planestro'; details?: string; thread?: ThreadEntry[];
+  /** The allow rule this question offers (#622), while it is open and not yet a rule. */
+  offer_rule?: string;
 }
 /** A schedule (#247): its template, and when it next files an item (null while it is off). */
 export interface ScheduleView { name: string; path: string; frontmatter: ScheduleFrontmatter; description: string; next_run: string | null }
@@ -155,6 +157,7 @@ export const api = {
   reviewImages: (id: string) => req<ReviewImage[]>('GET', `/api/items/${id}/images`),
   reviewDiff: (id: string, path: string) => req<ReviewDiff>('GET', `/api/items/${id}/diff?path=${encodeURIComponent(path)}`),
   requestReviewChanges: (id: string, note: string) => req<ItemView>('POST', `/api/items/${id}/review/changes`, { note }),
+  pickReviewChoice: (id: string, label: string, note?: string) => req<ItemView>('POST', `/api/items/${id}/review/pick`, { label, ...(note ? { note } : {}) }),
   releaseHold: (id: string, note?: string) => req<ItemView>('POST', `/api/items/${id}/hold/release`, { note }),
   approveBreakdown: (id: string, children: BreakdownChild[], queue: boolean) => req<{ created: string[]; item: ItemView }>('POST', `/api/items/${id}/breakdown/approve`, { children, queue }),
   addChildren: (id: string, children: BreakdownChild[], queue: boolean) => req<{ created: string[]; item: ItemView }>('POST', `/api/items/${id}/children`, { children, queue }),
@@ -182,6 +185,7 @@ export const api = {
   renderPrompt: (name: string, itemId?: string) => req<{ text: string }>('POST', `/api/prompts/${name}/render`, { itemId }),
   createRelease: (body: { version: string; title?: string; date?: string }) => req<ReleaseView>('POST', '/api/releases', body),
   patchRelease: (version: string, body: { fields?: ReleaseFields; sections?: Record<string, string> }) => req<ReleaseView>('PATCH', `/api/releases/${encodeURIComponent(version)}`, body),
+  releaseChanges: (version: string) => req<ReleaseChange[]>('GET', `/api/releases/${encodeURIComponent(version)}/changes`),
   deleteRelease: (version: string) => req<{ ok: true }>('DELETE', `/api/releases/${encodeURIComponent(version)}`),
   /** Move the items planned for a release to another, or clear them (`to: null`): the page's answer on a rename, cancel or delete (#375). */
   retargetRelease: (version: string, to: string | null) => req<{ items: string[] }>('POST', `/api/releases/${encodeURIComponent(version)}/retarget`, { to }),
@@ -241,6 +245,7 @@ export const api = {
   reviewQuestion: (id: string) => req<QuestionView>('POST', `/api/questions/${encodeURIComponent(id)}/review`),
   reviewAllQuestions: () => req<{ reviewing: string[] }>('POST', '/api/questions/review-all'),
   resolveQuestion: (id: string, status: 'resolved' | 'withdrawn' = 'resolved', resolution?: string) => req<QuestionView>('POST', `/api/questions/${encodeURIComponent(id)}/resolve`, { status, resolution }),
+  addOfferedRule: (id: string) => req<QuestionView>('POST', `/api/questions/${encodeURIComponent(id)}/add-rule`),
   reopenQuestion: (id: string) => req<QuestionView>('POST', `/api/questions/${encodeURIComponent(id)}/reopen`),
   feedbackMaintainer: () => req<{ repo: string; maintainer: boolean }>('GET', '/api/orchestrator/notes/maintainer'),
   orchestratorNotes: () => req<NoteView[]>('GET', '/api/orchestrator/notes'),
@@ -254,3 +259,6 @@ export const api = {
   gitCommit: () => req<{ committed: boolean }>('POST', '/api/git/commit'),
   gitPush: () => req<{ pushed: boolean }>('POST', '/api/git/push'),
 };
+
+/** One recorded change to a release (#640): who, when, and which fields and sections. */
+export interface ReleaseChange { ts: string; actor: string; created?: true; was?: string; fields: string[]; sections: string[] }

@@ -1,7 +1,7 @@
 import { ReleasePicker } from '../components/ReleasePicker.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { PRIORITIES, managedLimit, canPlan, findModel, modelCapabilities, connectionDropOf, decisionOf, DISCARD, planToolsMissing, mcpBudgetOffered, DOLLAR_HINT, epicFlagOf, heldReasonOf, holdShapeOf, kindConversionRefusal, previewOf, loopLine, loopGreen, type Status } from '@planestro/shared/view';
+import { codeHostUrl, PRIORITIES, managedLimit, canPlan, findModel, modelCapabilities, connectionDropOf, decisionOf, DISCARD, planToolsMissing, mcpBudgetOffered, DOLLAR_HINT, epicFlagOf, heldReasonOf, holdShapeOf, kindConversionRefusal, previewOf, loopLine, loopGreen, type Status } from '@planestro/shared/view';
 import { api, type ItemView } from '../api.ts';
 import { act, useStore } from '../store.ts';
 import { reloadText, useResumeEstimate } from '../resumeCost.ts';
@@ -21,6 +21,7 @@ import { UndoTurnButton, UndoTurnPanel } from '../components/UndoTurn.tsx';
 import { AwaitingPanels } from '../components/AwaitingPanels.tsx';
 import { PartsStrip } from '../components/PartsStrip.tsx';
 import { DecisionCard } from '../components/DecisionCard.tsx';
+import { ReviewBrief, hasReviewBrief } from '../components/ReviewBrief.tsx';
 import { ChildrenTable } from '../components/EpicChildren.tsx';
 import { ActivityList } from '../components/ActivityList.tsx';
 import { isImage, jpegName, prepareUpload } from '../uploadImage.ts';
@@ -127,6 +128,8 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
   const heldFor = heldReasonOf(fm);
   const preview = previewOf(fm);
   const drop = connectionDropOf(fm);
+  // The review brief at the top carries the pictures, the parts still open and the answer; the sections below do not repeat them.
+  const briefed = hasReviewBrief(item);
   const convert = (to: 'item' | 'epic') => {
     const carries = item.sections.Plan.trim() ? ` Its ${fm.kind === 'epic' ? 'breakdown' : 'plan'} moves into Notes for the new planner.` : '';
     const next = ['QUEUED', 'PLAN_IN_PROGRESS', 'PLAN_READY'].includes(fm.status) ? (to === 'epic' ? ' Its breakdown is planned at once.' : ' It is queued to be planned as one item.') : '';
@@ -147,7 +150,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
           {fm.triage && <span className="pill triage">orchestrator triaging</span>}
           {fm.taken_over && <span className="pill yours">yours · by hand</span>}
           {fm.op && <span className="pill">{fm.op.replace(/_/g, ' ')}</span>}
-          <WaitShortcut item={item} />
+          <WaitShortcut item={item} terse={briefed} />
           <TakeOverButton item={item} />
           <UndoTurnButton item={item} open={undoing} onOpen={() => setUndoing(true)} />
           <DiscardButton item={item} open={discarding} onOpen={() => setDiscarding(true)} />
@@ -161,6 +164,9 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
         </ActionGroup></div>
         {undoing && <UndoTurnPanel item={item} onClose={() => setUndoing(false)} />}
         {discarding && <DiscardPanel item={item} onClose={() => setDiscarding(false)} />}
+        {/* what a held or review-waiting pull request asks of you, before the item's settings: the question, the hand-off, its pictures */}
+        <ReviewBrief item={item} />
+        {briefed && <EvaluatorFindings item={item} />}
         <SectionNav root={main} variant="select" />
         <div className="controls">
           <label>category <select value={fm.category} onChange={(e) => field({ category: e.target.value })}>{state.config.categories.map((c) => <option key={c}>{c}</option>)}</select></label>
@@ -183,7 +189,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
         </div>
         {fm.source?.github_issue && (() => { const n = fm.source.github_issue; const repo = state.config.code_repo.github; return (
           <div className="controls">
-            <span className="small">from issue {repo ? <a href={`https://github.com/${repo}/issues/${n}`} target="_blank" rel="noreferrer">#{n}</a> : `#${n}`}</span>
+            <span className="small">from issue {repo ? <a href={codeHostUrl.issue(repo, n)} target="_blank" rel="noreferrer">#{n}</a> : `#${n}`}</span>
             <label title={fm.pr ? `PR #${fm.pr} is already open: its description is not rewritten` : 'Its pull request says "Closes #N", so GitHub closes the issue when it merges into the default branch'}><input type="checkbox" checked={!!fm.source.closes} disabled={!!fm.pr} onChange={(e) => field({ source: { ...fm.source, closes: e.target.checked } })} /> close the issue when its PR merges</label>
           </div>
         ); })()}
@@ -232,8 +238,8 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
         {fm.parts?.length ? <div id="parts" data-nav="Parts"><PartsStrip parts={fm.parts} /></div> : null}
         {fm.loop && <div className="section" id="loop" data-nav="Loop"><h2>Loop · {fm.loop_state ? `${fm.loop_state.passing}/${fm.loop_state.total} passing` : 'not started'}</h2><div className="small">{fm.loop_state ? loopLine(fm.loop_state, fm.loop.max_iterations) : `no iteration reported yet; ${fm.loop.max_iterations} allowed`}{loopGreen(fm.loop_state) && <> · <b>green</b></>}</div>{fm.loop.goal && <div className="muted small">goal: {fm.loop.goal}</div>}</div>}
         <AwaitingPanels item={item} />
-        <EvaluatorFindings item={item} />
-        <ReviewGallery item={item} />
+        {!briefed && <EvaluatorFindings item={item} />}
+        {!briefed && <ReviewGallery item={item} />}
         <ReviewPanel item={item} />
         {drop && (
           <div className="approval" id="connection" data-nav="Lost connection">
@@ -251,7 +257,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
           </div>
         )}
         {fm.status === 'IN_REVIEW' && fm.skip_merge && (
-          <div className="approval" id="hold" data-nav="Held out of the merge queue" data-wait={d.needs_you || undefined}>
+          <div className="approval" id={briefed ? 'hold-ci' : 'hold'} data-nav={briefed ? 'The hold: CI and release' : 'Held out of the merge queue'} data-wait={(!briefed && d.needs_you) || undefined}>
             <h2 style={{ margin: '0 0 8px' }}>Held out of the merge queue</h2>
             {heldFor && <p className="small" style={{ marginTop: 0 }}><b>Held:</b> {heldFor}</p>}
             {preview && <p className="small" style={{ marginTop: 0 }}><b>Preview:</b> <a href={preview.url} target="_blank" rel="noreferrer">{preview.url}</a> <span className="muted">({preview.sha.slice(0, 7)})</span></p>}
@@ -303,7 +309,7 @@ function ItemBody({ item, transitions, onDeleted }: { item: ItemView; transition
           <dt>base branch</dt><dd>{d.base_branch ?? <span className="tag hot">{d.base_branch_error}</span>}</dd>
           <dt>branch</dt><dd>{fm.branch ?? '—'}</dd>
           <dt>worktree</dt><dd>{fm.worktree ?? '—'}</dd>
-          <dt>PR</dt><dd>{fm.pr ? <a href={`https://github.com/${state.config.code_repo.github}/pull/${fm.pr}`} target="_blank" rel="noreferrer">#{fm.pr}</a> : '—'}</dd>
+          <dt>PR</dt><dd>{fm.pr ? (state.config.code_repo.github ? <a href={codeHostUrl.pr(state.config.code_repo.github, fm.pr)} target="_blank" rel="noreferrer">#{fm.pr}</a> : `#${fm.pr}`) : '—'}</dd>
           {preview && <><dt>preview</dt><dd><a href={preview.url} target="_blank" rel="noreferrer">{preview.url.replace(/^https?:\/\//, '')}</a></dd></>}
           <dt>session</dt><dd>{fm.session_id ?? '—'}{Object.entries(fm.agent_sessions ?? {}).map(([r, sid]) => <div key={r}>{r}: {sid.session_id}</div>)}</dd>
           <dt>CI</dt><dd>{fm.ci_result ?? '—'}{fm.ci_failed_count ? ` (${fm.ci_failed_count} red)` : ''}<CiBreakdownDetail fm={fm} /></dd>
